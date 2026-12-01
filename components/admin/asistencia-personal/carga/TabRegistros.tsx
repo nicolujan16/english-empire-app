@@ -33,6 +33,8 @@ import {
 	sumarDias,
 } from "@/lib/asistencia/fechas";
 import { titularesDelDia } from "@/lib/asistencia/titulares";
+import { suscribirDelDia, type Solicitud } from "@/lib/asistencia/solicitudes";
+import PedidosDelDia, { AvisoPedido } from "./PedidosDelDia";
 import { dadaEnSuTurno } from "@/lib/asistencia/turnos";
 import type {
 	RegistrosDelDia,
@@ -176,6 +178,26 @@ export default function TabRegistros({
 		motivo: "",
 	});
 	const [motivoAnular, setMotivoAnular] = useState("");
+
+	// Las secretarias no guardan directo: mandan pedidos que confirma el director
+	const pide = repo.conConfirmacion === true;
+	const [pedidosCargados, setPedidosCargados] = useState<{
+		fecha: string;
+		lista: Solicitud[];
+	} | null>(null);
+	useEffect(
+		() =>
+			suscribirDelDia(
+				fecha,
+				(lista) => setPedidosCargados({ fecha, lista }),
+				() => setPedidosCargados({ fecha, lista: [] }),
+			),
+		[fecha],
+	);
+	const pedidos = pedidosCargados?.fecha === fecha ? pedidosCargados.lista : [];
+	const clavesPendientes = new Set(
+		pedidos.filter((p) => p.estado === "Pendiente").map((p) => p.clave),
+	);
 
 	// ── Suscripción a los registros del día ───────────────────────────────────
 	useEffect(
@@ -345,7 +367,9 @@ export default function TabRegistros({
 		setErrorForm(null);
 		try {
 			await fn();
-			notificar(mensajeOk);
+			notificar(
+				pide ? "Pedido enviado: no cuenta hasta que el director lo confirme." : mensajeOk,
+			);
 			cerrarModales();
 		} catch (e) {
 			setErrorForm(mensajeDeError(e));
@@ -540,6 +564,8 @@ export default function TabRegistros({
 				</div>
 			)}
 
+			<PedidosDelDia pedidos={pedidos} esDirector={!pide} notificar={notificar} />
+
 			{/* Contenido */}
 			<div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
 				<div className="px-6 py-3 border-b border-gray-100 bg-gray-50 flex items-center justify-between gap-3">
@@ -609,6 +635,11 @@ export default function TabRegistros({
 													{j.origen === "manual" && (
 														<span className="text-[10px] font-bold uppercase tracking-wider bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">
 															Manual
+														</span>
+													)}
+													{clavesPendientes.has(`jornada_${j.id}`) && (
+														<span className="text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+															Pedido pendiente
 														</span>
 													)}
 													{j.fueOffline && (
@@ -703,6 +734,11 @@ export default function TabRegistros({
 											{f.fueraDeHorario && (
 												<span className="text-[10px] font-bold uppercase tracking-wider bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded">
 													Fuera de horario
+												</span>
+											)}
+											{clavesPendientes.has(`clase_${f.key}`) && (
+												<span className="text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+													Pedido pendiente
 												</span>
 											)}
 										</div>
@@ -806,7 +842,9 @@ export default function TabRegistros({
 				guardando={guardando}
 				puedeGuardar={jornadaValida}
 				onGuardar={guardarJornada}
+				textoGuardar={pide ? "Enviar pedido" : undefined}
 			>
+				{pide && <AvisoPedido />}
 				{modalJornada?.modo === "nueva" && (
 					<Campo label="Secretaria">
 						<select
@@ -882,7 +920,9 @@ export default function TabRegistros({
 				guardando={guardando}
 				puedeGuardar={claseValida}
 				onGuardar={guardarClase}
+				textoGuardar={pide ? "Enviar pedido" : undefined}
 			>
+				{pide && <AvisoPedido />}
 				{modalClase?.modo === "nueva" && (
 					<>
 						<Campo label="Curso">
@@ -1070,7 +1110,7 @@ export default function TabRegistros({
 				guardando={guardando}
 				puedeGuardar={motivoAnular.trim().length > 0}
 				onGuardar={confirmarAnular}
-				textoGuardar="Anular"
+				textoGuardar={pide ? "Pedir anulación" : "Anular"}
 				variante="rojo"
 			>
 				{modalAnular && (

@@ -11,6 +11,10 @@ import AvisoPreciosFaltantes from "@/components/admin/asistencia-personal/AvisoP
 import ModalClase from "@/components/admin/asistencia-personal/calendario/ModalClase";
 import { estadoRecibo, preciosFaltantes } from "@/lib/asistencia/liquidacion";
 import { usePermisosAsistencia } from "@/lib/asistencia/permisos";
+import { repositorioFirestore } from "@/lib/asistencia/repositorio";
+import { repositorioConConfirmacion, usuarioActual } from "@/lib/asistencia/solicitudes";
+import { nombreCompleto } from "@/lib/asistencia/tipos";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import { rutasAsistencia } from "@/lib/asistencia/rutas";
 import { periodoDesde, useConfiguracion } from "@/lib/asistencia/useConfiguracion";
 import {
@@ -43,6 +47,19 @@ export default function CalendarioPagina() {
 		errorPendientes,
 	} = useDatosDelMes(periodo, { esDirector, fechaInicio });
 	const [claseAbierta, setClaseAbierta] = useState<ClaseCalendario | null>(null);
+
+	// Las secretarias no cargan clases directo: mandan un pedido que confirma el director
+	const { adminData } = useAdminAuth();
+	const nombreUsuario = adminData?.nombre;
+	const repoClases = useMemo(() => {
+		if (esDirector) return repositorioFirestore;
+		const porId = new Map((personal ?? []).map((p) => [p.id, nombreCompleto(p)]));
+		return repositorioConConfirmacion(
+			repositorioFirestore,
+			usuarioActual(nombreUsuario),
+			(id) => porId.get(id) ?? "",
+		);
+	}, [esDirector, personal, nombreUsuario]);
 
 	const montos = useMemo(
 		() =>
@@ -131,6 +148,7 @@ export default function CalendarioPagina() {
 					cursos={cursos}
 					diasEspeciales={datos?.diasEspeciales ?? []}
 					onCerrar={() => setClaseAbierta(null)}
+					repo={repoClases}
 				/>
 			)}
 		</>

@@ -392,7 +392,7 @@ service cloud.firestore {
       allow read: if isAdminActivo();
       allow create: if isDirector() && secretariaValida(request.resource.data);
       allow update: if (isDirector() && secretariaValida(request.resource.data))
-        || (isAdminActivo() && request.resource.data.diff(resource.data).affectedKeys()
+        || (isDirector() && request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['jornadaAbiertaId', 'actualizadoEn']));
       allow delete: if false;
     }
@@ -415,15 +415,18 @@ service cloud.firestore {
         && request.resource.data.get('porcentajes', {}) is map;
     }
 
-    // ─── Registros de asistencia (todo el panel) ────────────────
+    // ─── Registros de asistencia ────────────────────────────────
+    // Los lee todo el panel. A mano los escribe solo el director: las secretarias mandan
+    // pedidos (SolicitudesAsistencia) que él confirma. Los de los llaveros los escribe el
+    // servidor (Admin SDK), que no pasa por estas reglas.
     match /Jornadas/{jornadaId} {
       allow read: if isAdminActivo();
       // Desde el panel solo se crean jornadas manuales; las de fichada las crea el servidor.
-      allow create: if isAdminActivo()
+      allow create: if isDirector()
         && jornadaValida(request.resource.data)
         && request.resource.data.origen == 'manual'
         && historialInicial(request.resource.data);
-      allow update: if isAdminActivo()
+      allow update: if isDirector()
         && jornadaValida(request.resource.data)
         && request.resource.data.personalId == resource.data.personalId
         && request.resource.data.fecha == resource.data.fecha
@@ -433,13 +436,42 @@ service cloud.firestore {
 
     match /ClasesDictadas/{claseId} {
       allow read: if isAdminActivo();
-      allow create: if isAdminActivo()
+      allow create: if isDirector()
         && claseValida(claseId, request.resource.data)
         && request.resource.data.origen == 'manual'
         && historialInicial(request.resource.data);
-      allow update: if isAdminActivo()
+      allow update: if isDirector()
         && claseValida(claseId, request.resource.data)
         && historialSoloAgrega();
+      allow delete: if false;
+    }
+
+    // Pedidos de las secretarias para cargar, corregir o anular jornadas y clases
+    // (Registro de Asistencias → Confirmaciones). Los ve todo el panel (así nadie pide
+    // dos veces lo mismo). Se crean pendientes y a nombre de quien pide; después solo
+    // cambia el estado: el director aprueba o rechaza, y quien lo pidió puede cancelarlo.
+    match /SolicitudesAsistencia/{solicitudId} {
+      allow read: if isAdminActivo();
+      allow create: if isAdminActivo()
+        && request.resource.data.solicitadaPorUid == request.auth.uid
+        && request.resource.data.estado == 'Pendiente'
+        && request.resource.data.tipo in ['crear_jornada', 'editar_jornada', 'anular_jornada',
+             'crear_clase', 'editar_clase', 'anular_clase', 'anular_clase_en_su_turno']
+        && request.resource.data.datos is map
+        && request.resource.data.datos.tipo == request.resource.data.tipo
+        && esFecha(request.resource.data.fecha)
+        && request.resource.data.clave is string
+        && request.resource.data.motivo is string
+        && request.resource.data.motivo.trim().size() > 0
+        && request.resource.data.resueltaPorUid == null;
+      allow update: if resource.data.estado == 'Pendiente'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['estado', 'resueltaPorUid', 'resueltaPorNombre', 'resueltaEn', 'comentario'])
+        && request.resource.data.resueltaPorUid == request.auth.uid
+        && ((isDirector() && request.resource.data.estado in ['Aprobada', 'Rechazada'])
+            || (isAdminActivo()
+                && resource.data.solicitadaPorUid == request.auth.uid
+                && request.resource.data.estado == 'Cancelada'));
       allow delete: if false;
     }
 

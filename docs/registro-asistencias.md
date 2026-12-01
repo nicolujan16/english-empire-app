@@ -11,7 +11,9 @@ Las reglas de negocio (cómo se cobra, reemplazos, días especiales, fichadas, k
 |---|---|---|
 | `/admin/registro-asistencias` | Calendario del mes (`?periodo=YYYY-MM`) | Todos. Las secretarias lo ven sin métricas, sin montos y sin la parte de recibos |
 | `/admin/registro-asistencias/recibos` | Vista previa y generación de recibos | Solo director |
-| `/admin/registro-asistencias/carga` | Carga de datos (`?tab=`) | Director: las 5 tabs. Secretarias: `registros` y `feriados` |
+| `/admin/registro-asistencias/carga` | Carga de datos (`?tab=`) | Director: las 5 tabs. Secretarias: `registros` (como pedidos) y `feriados` |
+| `/admin/registro-asistencias/lector` | Lector y llaveros | Todos. Solo el director corrige y asigna |
+| `/admin/registro-asistencias/confirmaciones` | Pedidos de carga manual de las secretarias | Solo director (con el contador de pendientes en la pestaña) |
 
 **Inicio del registro:** `ConfiguracionAsistencia/general.fechaInicio` ("YYYY-MM-DD"). La elige el director en Carga de datos; por defecto es `2026-11-01`.
 - Antes de esa fecha no se esperan clases ni hay pendientes "sin registro", y el calendario y los recibos no dejan ir a meses anteriores.
@@ -62,7 +64,9 @@ Los permisos de pantalla están en `lib/asistencia/permisos.ts`. **La protecció
 ### Registros y recibos
 | Colección | Quién | Notas |
 |---|---|---|
-| `Jornadas`, `ClasesDictadas`, `DiasEspeciales`, `Fichadas`, `Reemplazos` | Todo el panel | Cada corrección exige motivo y queda en `historial` |
+| `Jornadas`, `ClasesDictadas` | Leen todos; a mano escribe **solo el director** | Las secretarias mandan pedidos (`SolicitudesAsistencia`). Cada corrección exige motivo y queda en `historial` |
+| `SolicitudesAsistencia` | Leen todos; crea quien pide; resuelve el director | Ver "Confirmaciones" |
+| `DiasEspeciales`, `Fichadas`, `Reemplazos` | Todo el panel | Los feriados y días especiales siguen siendo directos |
 | `RecibosPersonal/{personalId}_{YYYY-MM}` | Solo director | Antes `Recibos`. Tiene el cálculo (con porcentajes) y la `edicion` a mano |
 | `RecibosPersonalImagenes/{id}` | Director + la dueña | Imagen JPG del recibo. Antes `RecibosImagenes` |
 | `RecibosPersonalPublicados/{id}` | Director + la dueña | Resumen para "Mis recibos": período, número, fecha, nombre y total. Se publica junto con la imagen |
@@ -77,6 +81,21 @@ Los nombres están centralizados en `COL` (`lib/asistencia/repositorio.ts`).
 - `lib/asistencia/`: lógica pura (calendario, liquidación, feriados, recibo impreso) más los dos repositorios de Firestore y el hook `useDatosDelMes`.
 - `components/admin/asistencia-personal/`: calendario, carga de datos y recibos.
 - `app/admin/registro-asistencias/`: páginas y navegación de la sección.
+
+## Confirmaciones (`/admin/registro-asistencias/confirmaciones`)
+
+Las secretarias **no cargan asistencias directo**: lo normal es fichar con los llaveros. Lo que cargan, corrigen o anulan a mano (jornadas y clases, en Carga de datos → Registro o en el modal de clase del calendario) se manda como **pedido** y no cuenta hasta que el director lo aprueba. Código: `lib/asistencia/solicitudes.ts`.
+
+- **Mismas pantallas:** reciben `repositorioConConfirmacion`, que en vez de escribir crea el pedido (con las mismas validaciones, así el error sale al pedir). El botón dice "Enviar pedido".
+- **Tipos:** cargar, corregir o anular una jornada; registrar, cambiar o anular una clase; anular una clase "dada en su turno".
+- **Pedido** (`SolicitudesAsistencia/{autoId}`): `tipo`, `datos` (todo para mostrarlo y aplicarlo; en una corrección, el antes y el después), `motivo`, `fecha`, `clave` (qué registro toca: no se puede pedir dos veces lo mismo mientras haya uno pendiente), `estado` (`Pendiente` → `Aprobada` / `Rechazada` / `Cancelada`), quién lo pidió (`solicitadaPorUid`, email y nombre), quién lo resolvió y cuándo, y el `comentario` del rechazo.
+- **Director:** ve cada pedido con quién lo pidió, el detalle (antes → después, horas que suma, titular del día, si queda como reemplazo) y el motivo. Avisa si una secretaria pide sobre **su propia jornada** o se carga a sí misma como quien dio una clase.
+  - **Aprobar:** aplica el cambio con las funciones de siempre y marca el pedido aprobado **en el mismo lote** (parámetro `extra` del repositorio). En el historial queda "Pedido por <secretaria>: <motivo>", hecho por el director.
+  - Si el registro cambió desde que se pidió (lo fichó el llavero, alguien lo editó), no se aplica nada y lo avisa: se rechaza o se revisa.
+  - **Rechazar:** con comentario opcional.
+- **Secretarias:** en Carga de datos → Registro, en el día, ven los pedidos pendientes (de cualquiera) y pueden **cancelar los suyos**. También ven los suyos rechazados, con el comentario. Las filas con un pedido pendiente dicen "Pedido pendiente".
+- **Feriados y días especiales** siguen siendo directos.
+- **Reglas:** `Jornadas` y `ClasesDictadas` (y `Personal.jornadaAbiertaId`) solo las escribe a mano el director; los pedidos se crean pendientes y a nombre de quien pide, y después solo cambia el estado. **Hay que publicar las reglas junto con esta versión de la web**: con las reglas nuevas y la web vieja, las secretarias no pueden cargar; con la web nueva y las reglas viejas, los pedidos fallan.
 
 ## Puesta en marcha
 

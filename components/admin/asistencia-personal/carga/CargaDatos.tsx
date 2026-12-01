@@ -18,7 +18,7 @@
  * (por ejemplo, uno en memoria para probar sin Firebase).
  */
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -36,7 +36,9 @@ import {
 	repositorioFirestore,
 	type RepositorioCarga,
 } from "@/lib/asistencia/repositorio";
-import type { Curso, Persona } from "@/lib/asistencia/tipos";
+import { nombreCompleto, type Curso, type Persona } from "@/lib/asistencia/tipos";
+import { repositorioConConfirmacion, usuarioActual } from "@/lib/asistencia/solicitudes";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import { usePermisosAsistencia, type TabCarga } from "@/lib/asistencia/permisos";
 import { useConfiguracion } from "@/lib/asistencia/useConfiguracion";
 import InicioRegistro from "./InicioRegistro";
@@ -101,6 +103,16 @@ export default function CargaDatos({
 			u2();
 		};
 	}, [repo, esDirector]);
+
+	// Las secretarias no cargan asistencias directo: lo que cargan se manda como pedido
+	// para que el director lo confirme (Registro de Asistencias → Confirmaciones)
+	const { adminData } = useAdminAuth();
+	const nombreUsuario = adminData?.nombre;
+	const repoRegistros = useMemo(() => {
+		if (esDirector) return repo;
+		const porId = new Map((personal ?? []).map((p) => [p.id, nombreCompleto(p)]));
+		return repositorioConConfirmacion(repo, usuarioActual(nombreUsuario), (id) => porId.get(id) ?? "");
+	}, [esDirector, repo, personal, nombreUsuario]);
 
 	const notificar: Notificar = useCallback((mensaje, tipo = "ok") => {
 		const id = ++idToast.current;
@@ -247,7 +259,7 @@ export default function CargaDatos({
 								<TabRegistros
 									personal={personal}
 									cursos={cursos}
-									repo={repo}
+									repo={repoRegistros}
 									notificar={notificar}
 									fechaInicio={config.fechaInicio}
 								/>

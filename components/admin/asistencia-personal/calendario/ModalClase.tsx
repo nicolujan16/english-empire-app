@@ -12,9 +12,20 @@
  * Siempre con motivo, que queda en el historial: "Motivo del registro manual" si se
  * carga una clase que dio su titular, "Motivo del cambio" si fue otra (reemplazo)
  * o si se edita una clase ya registrada.
+ *
+ * Con el repositorio de las secretarias (conConfirmacion) no se guarda: se manda como
+ * pedido para que el director lo confirme, y el modal muestra "Pedido enviado".
  */
 import React, { useState } from "react";
-import { CalendarOff, Clock, GraduationCap, Repeat, UserPlus } from "lucide-react";
+import {
+	CalendarOff,
+	CheckCircle2,
+	Clock,
+	GraduationCap,
+	Repeat,
+	UserPlus,
+} from "lucide-react";
+import { AvisoPedido } from "@/components/admin/asistencia-personal/carga/PedidosDelDia";
 import {
 	diaEspecialQueExcluye,
 	type ClaseCalendario,
@@ -30,7 +41,7 @@ import {
 	mensajeDeError,
 } from "@/components/admin/asistencia-personal/carga/ui";
 import { fechaLarga } from "@/lib/asistencia/fechas";
-import { repositorioFirestore } from "@/lib/asistencia/repositorio";
+import { repositorioFirestore, type RepositorioCarga } from "@/lib/asistencia/repositorio";
 import {
 	nombreCompleto,
 	type ClaseDictada,
@@ -45,6 +56,7 @@ export default function ModalClase({
 	cursos,
 	diasEspeciales,
 	onCerrar,
+	repo = repositorioFirestore,
 }: {
 	clase: ClaseCalendario;
 	/** La ClaseDictada de Firestore, si existe (con historial) */
@@ -53,7 +65,11 @@ export default function ModalClase({
 	cursos: Curso[];
 	diasEspeciales: DiaEspecialCalendario[];
 	onCerrar: () => void;
+	/** El de las secretarias manda pedidos en vez de guardar (ver solicitudes.ts) */
+	repo?: RepositorioCarga;
 }) {
+	const pide = repo.conConfirmacion === true;
+	const [enviado, setEnviado] = useState(false);
 	// Si está anulada, se "asigna" de nuevo: crearClaseManual la reactiva con su historial
 	const editar = !!dictada && dictada.estado === "Activa";
 	// Sin registro guardado, pero cuenta como dada: era su turno de secretaria
@@ -100,12 +116,12 @@ export default function ModalClase({
 		setError(null);
 		try {
 			if (editar && anular) {
-				await repositorioFirestore.anularClase(dictada, motivo.trim());
+				await repo.anularClase(dictada, motivo.trim());
 			} else if (enSuTurno && anular) {
 				const dio = personal.find((p) => p.id === enSuTurno.profesoraId);
 				if (!curso || !dio)
 					throw new Error("No se encontró el curso o la persona de esta clase.");
-				await repositorioFirestore.anularClaseEnSuTurno({
+				await repo.anularClaseEnSuTurno({
 					curso,
 					fecha: clase.fecha,
 					horaInicio: clase.horaInicio,
@@ -115,7 +131,7 @@ export default function ModalClase({
 				});
 			} else if (editar) {
 				if (!profesora) throw new Error("Elegí quién dio la clase.");
-				await repositorioFirestore.editarClase(
+				await repo.editarClase(
 					dictada,
 					{ profesora, contarIgual, titularIds },
 					motivo.trim(),
@@ -126,7 +142,7 @@ export default function ModalClase({
 					throw new Error(
 						"No se encontró el curso de esta clase. Revisalo en Carga de datos.",
 					);
-				await repositorioFirestore.crearClaseManual({
+				await repo.crearClaseManual({
 					curso,
 					fecha: clase.fecha,
 					horaInicio: clase.horaInicio,
@@ -135,13 +151,33 @@ export default function ModalClase({
 					motivo: motivo.trim(),
 				});
 			}
-			onCerrar();
+			if (pide) setEnviado(true);
+			else onCerrar();
 		} catch (e) {
 			setError(mensajeDeError(e));
 		} finally {
 			setGuardando(false);
 		}
 	};
+
+	if (enviado)
+		return (
+			<ModalFormulario
+				abierto
+				onCerrar={onCerrar}
+				titulo="Pedido enviado"
+				subtitulo={`${clase.cursoNombre} · ${fechaLarga(clase.fecha)}`}
+				icono={CheckCircle2}
+				onGuardar={onCerrar}
+				textoGuardar="Listo"
+			>
+				<p className="text-sm text-gray-600">
+					El director lo va a ver en <strong>Confirmaciones</strong>. Hasta que lo confirme,
+					la clase sigue como estaba. Si te equivocaste, podés cancelar el pedido desde
+					Carga de datos → Registro, en ese día.
+				</p>
+			</ModalFormulario>
+		);
 
 	return (
 		<ModalFormulario
@@ -156,9 +192,16 @@ export default function ModalClase({
 			puedeGuardar={puedeGuardar}
 			variante={anular ? "rojo" : "navy"}
 			textoGuardar={
-				anular ? "Anular clase" : editar ? "Guardar cambios" : "Registrar clase"
+				pide
+					? "Enviar pedido"
+					: anular
+						? "Anular clase"
+						: editar
+							? "Guardar cambios"
+							: "Registrar clase"
 			}
 		>
+			{pide && <AvisoPedido />}
 			<div className="flex flex-wrap items-center gap-2">
 				<span className="flex items-center gap-1.5 text-xs text-indigo-700 font-bold bg-indigo-50 px-2 py-1 rounded-md border border-indigo-100">
 					<Clock className="w-3 h-3" /> {clase.horaInicio}–{clase.horaFin}

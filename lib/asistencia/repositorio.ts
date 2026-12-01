@@ -144,6 +144,9 @@ export function separarNombre(d: DocumentData): { nombre: string; apellido: stri
 
 // ─── Interfaz (lo que consume la UI) ──────────────────────────────────────────
 
+/** Escrituras que se suman al mismo lote de una carga manual (ver RepositorioCarga) */
+export type AlGuardar = (batch: WriteBatch) => void;
+
 export interface RegistrosDelDia {
 	jornadas: Jornada[];
 	clases: ClaseDictada[];
@@ -214,47 +217,65 @@ export interface RepositorioCarga {
 		cb: (r: RegistrosDelDia) => void,
 		onError?: (e: Error) => void,
 	): () => void;
-	crearJornadaManual(input: {
-		persona: Persona;
-		fecha: string;
-		entrada: string; // "HH:MM"
-		salida: string; // "HH:MM"
-		motivo: string;
-	}): Promise<void>;
+	/**
+	 * true = las cargas manuales (jornadas y clases) no se guardan: se mandan como pedido
+	 * para que el director las confirme (ver solicitudes.ts). Es el de las secretarias.
+	 */
+	conConfirmacion?: boolean;
+	// Cargas manuales. `extra` suma escrituras al mismo lote (al aprobar un pedido, se
+	// marca aprobado junto con el cambio: o se guardan los dos o ninguno)
+	crearJornadaManual(
+		input: {
+			persona: Persona;
+			fecha: string;
+			entrada: string; // "HH:MM"
+			salida: string; // "HH:MM"
+			motivo: string;
+		},
+		extra?: AlGuardar,
+	): Promise<void>;
 	editarJornada(
 		jornada: Jornada,
 		cambios: { entrada: string; salida: string | null },
 		motivo: string,
+		extra?: AlGuardar,
 	): Promise<void>;
-	anularJornada(jornada: Jornada, motivo: string): Promise<void>;
-	crearClaseManual(input: {
-		curso: Curso;
-		fecha: string;
-		horaInicio: string;
-		horaFin: string;
-		profesora: Persona;
-		motivo: string;
-	}): Promise<void>;
+	anularJornada(jornada: Jornada, motivo: string, extra?: AlGuardar): Promise<void>;
+	crearClaseManual(
+		input: {
+			curso: Curso;
+			fecha: string;
+			horaInicio: string;
+			horaFin: string;
+			profesora: Persona;
+			motivo: string;
+		},
+		extra?: AlGuardar,
+	): Promise<void>;
 	editarClase(
 		clase: ClaseDictada,
 		/** `titularIds`: las titulares de ese día según la asignación actual (titularesDelDia) */
 		cambios: { profesora: Persona; contarIgual: boolean; titularIds?: string[] },
 		motivo: string,
+		extra?: AlGuardar,
 	): Promise<void>;
-	anularClase(clase: ClaseDictada, motivo: string): Promise<void>;
+	anularClase(clase: ClaseDictada, motivo: string, extra?: AlGuardar): Promise<void>;
 	/**
 	 * Una clase sin registro guardado que el calendario cuenta como dada (secretaria que
 	 * también es profesora y estaba en su turno): Juan dice que no la dio nadie. Queda
 	 * guardada como Anulada, y eso manda sobre lo calculado.
 	 */
-	anularClaseEnSuTurno(input: {
-		curso: Curso;
-		fecha: string;
-		horaInicio: string;
-		horaFin: string;
-		profesora: Persona;
-		motivo: string;
-	}): Promise<void>;
+	anularClaseEnSuTurno(
+		input: {
+			curso: Curso;
+			fecha: string;
+			horaInicio: string;
+			horaFin: string;
+			profesora: Persona;
+			motivo: string;
+		},
+		extra?: AlGuardar,
+	): Promise<void>;
 	/** Los días especiales guardados del año (sin los predeterminados: ver feriados.ts) */
 	suscribirDiasEspeciales(
 		anio: number,
@@ -956,7 +977,7 @@ export const repositorioFirestore: RepositorioCarga = {
 		};
 	},
 
-	async crearJornadaManual({ persona, fecha, entrada, salida, motivo }) {
+	async crearJornadaManual({ persona, fecha, entrada, salida, motivo }, extra) {
 		const e = fechaHoraAR(fecha, entrada);
 		const s = fechaHoraAR(fecha, salida);
 		if (s <= e) throw new Error("La salida tiene que ser posterior a la entrada.");
@@ -985,10 +1006,11 @@ export const repositorioFirestore: RepositorioCarga = {
 			motivo,
 			detalle: { personalId: persona.id, fecha, entrada, salida },
 		});
+		extra?.(batch);
 		await batch.commit();
 	},
 
-	async editarJornada(jornada, { entrada, salida }, motivo) {
+	async editarJornada(jornada, { entrada, salida }, motivo, extra) {
 		const e = fechaHoraAR(jornada.fecha, entrada);
 		const s = salida ? fechaHoraAR(jornada.fecha, salida) : null;
 		if (s && s <= e)
@@ -1038,10 +1060,11 @@ export const repositorioFirestore: RepositorioCarga = {
 				});
 			}
 		}
+		extra?.(batch);
 		await batch.commit();
 	},
 
-	async anularJornada(jornada, motivo) {
+	async anularJornada(jornada, motivo, extra) {
 		const batch = writeBatch(db);
 		batch.update(doc(db, COL.jornadas, jornada.id), {
 			estado: "Anulada",
@@ -1063,10 +1086,11 @@ export const repositorioFirestore: RepositorioCarga = {
 				actualizadoEn: serverTimestamp(),
 			});
 		}
+		extra?.(batch);
 		await batch.commit();
 	},
 
-	async crearClaseManual({ curso, fecha, horaInicio, horaFin, profesora, motivo }) {
+	async crearClaseManual({ curso, fecha, horaInicio, horaFin, profesora, motivo }, extra) {
 		if (horaFin <= horaInicio)
 			throw new Error("La hora de fin tiene que ser posterior al inicio.");
 
@@ -1132,10 +1156,11 @@ export const repositorioFirestore: RepositorioCarga = {
 			motivo,
 			detalle: { profesoraId: profesora.id, esReemplazo, fecha, horaInicio },
 		});
+		extra?.(batch);
 		await batch.commit();
 	},
 
-	async anularClaseEnSuTurno({ curso, fecha, horaInicio, horaFin, profesora, motivo }) {
+	async anularClaseEnSuTurno({ curso, fecha, horaInicio, horaFin, profesora, motivo }, extra) {
 		const id = idClaseDictada(curso.id, fecha, horaInicio);
 		const ref = doc(db, COL.clasesDictadas, id);
 		if ((await getDoc(ref)).exists())
@@ -1169,10 +1194,11 @@ export const repositorioFirestore: RepositorioCarga = {
 			motivo,
 			detalle: { profesoraId: profesora.id, fecha, horaInicio },
 		});
+		extra?.(batch);
 		await batch.commit();
 	},
 
-	async editarClase(clase, { profesora, contarIgual, titularIds }, motivo) {
+	async editarClase(clase, { profesora, contarIgual, titularIds }, motivo, extra) {
 		const cambios = [];
 		const update: Record<string, unknown> = {};
 		if (profesora.id !== clase.profesoraDictoId) {
@@ -1211,10 +1237,11 @@ export const repositorioFirestore: RepositorioCarga = {
 				contarIgual,
 			},
 		});
+		extra?.(batch);
 		await batch.commit();
 	},
 
-	async anularClase(clase, motivo) {
+	async anularClase(clase, motivo, extra) {
 		const batch = writeBatch(db);
 		batch.update(doc(db, COL.clasesDictadas, clase.id), {
 			estado: "Anulada",
@@ -1228,6 +1255,7 @@ export const repositorioFirestore: RepositorioCarga = {
 			motivo,
 			detalle: { profesoraId: clase.profesoraDictoId, fecha: clase.fecha },
 		});
+		extra?.(batch);
 		await batch.commit();
 	},
 

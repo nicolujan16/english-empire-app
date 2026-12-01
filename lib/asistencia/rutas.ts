@@ -14,4 +14,5 @@ export const rutasAsistencia = {
 	carga: (tab?: string) =>
 		tab ? `${RUTA_ASISTENCIA}/carga?tab=${tab}` : `${RUTA_ASISTENCIA}/carga`,
 	lector: () => `${RUTA_ASISTENCIA}/lector`,
+	confirmaciones: () => `${RUTA_ASISTENCIA}/confirmaciones`,
 };
