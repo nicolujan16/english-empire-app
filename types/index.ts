@@ -17,6 +17,8 @@ export interface CursoObject {
 	fin: string;
 	categoria: string;
 	horarios: Horario[];
+	/** Ciclo lectivo del curso (lib/ciclos.ts) */
+	ciclo?: number;
 }
 
 export interface Horario {

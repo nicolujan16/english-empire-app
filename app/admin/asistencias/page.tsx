@@ -28,6 +28,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 
 import { collection, getDocs, query, orderBy, where } from "firebase/firestore";
+import { cicloDelDoc } from "@/lib/ciclos";
+import { useCiclo } from "@/lib/useCiclo";
 import { db } from "@/lib/firebaseConfig";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
@@ -75,6 +77,8 @@ interface AlertaDesercion {
 // ─── Componente Principal ─────────────────────────────────────────────────────
 
 export default function AdminAsistenciasPage() {
+	// Solo los cursos del ciclo del espacio del panel
+	const ciclo = useCiclo();
 	const [cursos, setCursos] = useState<CursoData[]>([]);
 	const [clases, setClases] = useState<ClaseData[]>([]);
 
@@ -128,7 +132,9 @@ export default function AdminAsistenciasPage() {
 					};
 				});
 
-				const cursosList: CursoData[] = cursosSnap.docs.map((doc) => {
+				const cursosList: CursoData[] = cursosSnap.docs
+					.filter((doc) => cicloDelDoc(doc.data()) === ciclo)
+					.map((doc) => {
 					const data = doc.data();
 					const clasesDelCurso = clasesList.filter((c) => c.cursoId === doc.id);
 
@@ -225,7 +231,7 @@ export default function AdminAsistenciasPage() {
 		};
 
 		fetchData();
-	}, []);
+	}, [ciclo]);
 
 	// ─── Handlers de Notificaciones ─────────────────────────────────────────────
 
@@ -400,7 +406,7 @@ export default function AdminAsistenciasPage() {
 									<CalendarDays className="w-6 h-6 text-white" />
 								</div>
 								<h1 className="text-3xl font-black text-[#252d62]">
-									Control de Asistencias
+									Control de Asistencias · {ciclo}
 								</h1>
 							</div>
 							<p className="text-gray-500 ml-14">

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { DollarSign } from "lucide-react";
-import { rutasAsistencia } from "@/lib/asistencia/rutas";
+import { useRutasAsistencia } from "@/lib/asistencia/rutas";
 
 /** Aviso de precios sin cargar: esa parte del recibo sale en $0 */
 export default function AvisoPreciosFaltantes({
@@ -8,6 +8,7 @@ export default function AvisoPreciosFaltantes({
 }: {
 	faltantes: { secretarias: string[]; cursos: string[] };
 }) {
+	const rutasAsistencia = useRutasAsistencia();
 	if (faltantes.secretarias.length === 0 && faltantes.cursos.length === 0)
 		return null;
 

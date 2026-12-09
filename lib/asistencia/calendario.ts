@@ -29,6 +29,7 @@ import {
 	idClaseDictada,
 	nombreCompleto,
 	type ClaseDictada,
+	type ClaseParticular,
 	type Curso,
 	type DiaEspecial,
 	type Fichada,
@@ -42,6 +43,8 @@ export interface DatosCalendario {
 	clases: ClaseCalendario[];
 	diasEspeciales: DiaEspecialCalendario[];
 	pendientes: PendienteCalendario[];
+	/** Clases particulares del mes (solo el director las lee: tienen monto) */
+	particulares: ClaseParticular[];
 }
 
 /** Resultados de fichada que Juan tiene que revisar en el calendario */
@@ -183,10 +186,12 @@ export function empleadosDelMes(
 	personal: Persona[],
 	jornadas: Jornada[],
 	dictadas: ClaseDictada[],
+	particulares: ClaseParticular[] = [],
 ): EmpleadoCalendario[] {
 	const conActividad = new Set([
 		...jornadas.map((j) => j.personalId),
 		...dictadas.map((c) => c.profesoraDictoId),
+		...particulares.filter((c) => c.estado === "Activa").map((c) => c.profesoraId),
 	]);
 	return personal
 		.filter((p) => p.activo || conActividad.has(p.id))
@@ -249,17 +254,27 @@ export function armarCalendario(input: {
 	dictadas: ClaseDictada[];
 	/** Los guardados en Firestore: se suman los feriados predeterminados */
 	diasEspeciales: DiaEspecial[];
+	/** ¿El director ya generó los feriados del año del mes? (si no, solo cuentan los cargados a mano) */
+	feriadosHabilitados: boolean;
 	fichadas: Fichada[];
 	/** Inicio del registro: antes no se esperan clases */
 	fechaInicio?: string;
+	/** Clases particulares del mes (solo director) */
+	particulares?: ClaseParticular[];
 }): DatosCalendario {
+	const particulares = input.particulares ?? [];
 	const { desde, hasta } = rangoDelMes(input.periodo);
 	const diasEspeciales = diasQueAplican(
-		combinarDiasEspeciales(input.diasEspeciales, desde, hasta),
+		combinarDiasEspeciales(
+			input.diasEspeciales,
+			desde,
+			hasta,
+			() => input.feriadosHabilitados,
+		),
 	);
 	const diasCalendario = diasEspeciales.map(aDiaEspecialCalendario);
 	return {
-		empleados: empleadosDelMes(input.personal, input.jornadas, input.dictadas),
+		empleados: empleadosDelMes(input.personal, input.jornadas, input.dictadas, particulares),
 		jornadas: input.jornadas.map(aJornadaCalendario),
 		clases: clasesDelMes(
 			input.periodo,
@@ -271,6 +286,7 @@ export function armarCalendario(input: {
 		),
 		diasEspeciales: diasCalendario,
 		pendientes: pendientesDeFichadas(input.fichadas),
+		particulares,
 	};
 }
 

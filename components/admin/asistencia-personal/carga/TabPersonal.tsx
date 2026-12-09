@@ -34,6 +34,7 @@ import {
 	mensajeDeError,
 	type Notificar,
 } from "./ui";
+import { nombreConCiclo } from "@/lib/ciclos";
 import ModalCursosProfesora from "./ModalCursosProfesora";
 
 const VACIO: PersonaInput = {
@@ -413,7 +414,7 @@ export default function TabPersonal({
 														onClick={() => setCursosDeId(p.id)}
 														title={
 															susCursos.length > 0
-																? `${susCursos.map((c) => c.nombre).join(", ")} · Gestionar cursos`
+																? `${susCursos.map((c) => nombreConCiclo(c.nombre, c.ciclo)).join(", ")} · Gestionar cursos`
 																: "Asignar cursos"
 														}
 														className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
@@ -427,7 +428,7 @@ export default function TabPersonal({
 															{susCursos.length === 0
 																? "Asignar cursos"
 																: susCursos.length === 1
-																	? susCursos[0].nombre
+																	? nombreConCiclo(susCursos[0].nombre, susCursos[0].ciclo)
 																	: `${susCursos.length} cursos`}
 														</span>
 													</button>

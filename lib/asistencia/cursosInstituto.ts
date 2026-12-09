@@ -6,8 +6,10 @@
  *   { "Lunes": "18:00 - 19:30, 20:00 - 21:00", "Miércoles": "18:00 - 19:30" }
  *   { "A definir": "" }
  * y la vigencia como meses sueltos (`inicioMes` / `finMes`, 1 a 12), o con el
- * nombre del mes en los cursos viejos (`inicio` / `fin`).
+ * nombre del mes en los cursos viejos (`inicio` / `fin`), del año de su ciclo lectivo
+ * (`ciclo`; los viejos no lo tienen y son del ciclo inicial, ver lib/ciclos.ts).
  */
+import { cicloDelDoc } from "@/lib/ciclos";
 import type { DiaSemana, HorarioCurso } from "./tipos";
 
 const DIAS: Record<string, DiaSemana> = {
@@ -123,14 +125,18 @@ const ultimoDia = (anio: number, mes: number) =>
 const dosDigitos = (n: number) => String(n).padStart(2, "0");
 
 /**
- * Vigencia del curso en un año dado, como "YYYY-MM-DD".
- * Los cursos del instituto no guardan año: se toma el del mes que se está mirando.
+ * Vigencia del curso como "YYYY-MM-DD", en el año de su ciclo lectivo: un curso 2027 no
+ * está vigente en 2026 (ni uno 2026 en 2027), aunque los meses coincidan.
  * Si el curso termina en un mes anterior al de inicio, se asume que cruza de año.
  */
-export function vigenciaDelCurso(
-	d: { inicioMes?: unknown; finMes?: unknown; inicio?: unknown; fin?: unknown },
-	anio: number,
-): { fechaInicio: string; fechaFin: string } {
+export function vigenciaDelCurso(d: {
+	inicioMes?: unknown;
+	finMes?: unknown;
+	inicio?: unknown;
+	fin?: unknown;
+	ciclo?: unknown;
+}): { fechaInicio: string; fechaFin: string } {
+	const anio = cicloDelDoc(d);
 	const mesInicio = leerMes(d.inicioMes) ?? leerMes(d.inicio) ?? 1;
 	const mesFin = leerMes(d.finMes) ?? leerMes(d.fin) ?? 12;
 	const anioFin = mesFin < mesInicio ? anio + 1 : anio;

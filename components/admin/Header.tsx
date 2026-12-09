@@ -2,9 +2,11 @@
 
 import React from "react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Menu } from "lucide-react";
+import { CalendarRange, Menu } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import Link from "next/link";
+import { CICLO_POR_DEFECTO } from "@/lib/ciclos";
+import { useCiclo, useRutaCiclo } from "@/lib/useCiclo";
 
 const Header = ({
 	setIsSidebarOpen,
@@ -12,6 +14,9 @@ const Header = ({
 	setIsSidebarOpen: (isOpen: boolean) => void;
 }) => {
 	const { adminData } = useAdminAuth();
+	const ciclo = useCiclo();
+	const ruta = useRutaCiclo();
+	const enOtroCiclo = ciclo !== CICLO_POR_DEFECTO;
 
 	const getInitials = (name?: string) => {
 		if (!name) return "AD";
@@ -45,7 +50,7 @@ const Header = ({
 					</div>
 				</div>
 
-				<Link href={"/admin/configuracion"} className="flex items-center gap-4">
+				<Link href={ruta("/admin/configuracion")} className="flex items-center gap-4">
 					<Avatar className="w-10 h-10 border-2 border-[#252d62]/20">
 						<AvatarFallback className="bg-[#252d62] text-white font-bold tracking-widest text-sm">
 							{getInitials(adminData?.nombre)}
@@ -53,6 +58,18 @@ const Header = ({
 					</Avatar>
 				</Link>
 			</div>
+			{/* Aviso del espacio de otro ciclo: así nadie inscribe o cobra en el año equivocado */}
+			{enOtroCiclo && (
+				<div className="px-8 py-2 bg-amber-50 border-t border-amber-100 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+					<span className="inline-flex items-center gap-1.5 font-semibold text-amber-800">
+						<CalendarRange className="w-4 h-4" />
+						Estás en el ciclo lectivo {ciclo}
+					</span>
+					<span className="text-amber-700">
+						Los cursos, inscripciones y cuotas que ves y cargás son de {ciclo}.
+					</span>
+				</div>
+			)}
 		</header>
 	);
 };

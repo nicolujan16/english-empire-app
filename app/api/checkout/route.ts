@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { adminAuth, adminDb } from "@/lib/firebaseAdmin";
 import { MercadoPagoConfig, Preference } from "mercadopago";
+import { cicloDelDoc, inscripcionWebAbierta } from "@/lib/ciclos";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
 
 const client = new MercadoPagoConfig({
 	accessToken: process.env.MP_ACCESS_TOKEN || "FALTA_TOKEN",
@@ -111,13 +113,26 @@ export async function POST(request: Request) {
 			);
 		}
 
+		// Ciclo lectivo del curso: la web solo inscribe a los ciclos con la inscripción abierta
+		const ciclo = cicloDelDoc(cursoData);
+		const cicloSnap = await adminDb.doc(`Ciclos/${ciclo}`).get();
+		if (!inscripcionWebAbierta(cicloSnap.data(), ciclo)) {
+			return NextResponse.json(
+				{
+					error: `La inscripción por la web al ciclo ${ciclo} todavía no está abierta. Consultá en administración.`,
+				},
+				{ status: 400 },
+			);
+		}
+
 		// Verificacion de edad
 		const [birthYear, birthMonth, birthDay] = fechaNacimientoAlumno
 			.split("-")
 			.map(Number);
 		const today = new Date();
 		const currentYear = today.getFullYear();
-		const edadCalendario = currentYear - birthYear;
+		// Edad mínima: la que cumple en el año del curso (si es de un ciclo que viene, ese año)
+		const edadCalendario = Math.max(currentYear, ciclo) - birthYear;
 
 		let edadReal = currentYear - birthYear;
 		if (
@@ -149,11 +164,14 @@ export async function POST(request: Request) {
 			.where("status", "in", ["Confirmado", "Pendiente"])
 			.get();
 
-		if (!inscripcionesSnap.empty) {
-			const inscripcionExistente = inscripcionesSnap.docs[0].data();
+		// Una inscripción por alumno en cada ciclo lectivo
+		const inscripcionDelCiclo = inscripcionesSnap.docs
+			.map((d) => d.data())
+			.find((d) => cicloDelDoc(d) === ciclo);
+		if (inscripcionDelCiclo) {
 			return NextResponse.json(
 				{
-					error: `El alumno ya está inscripto en un curso: ${inscripcionExistente.cursoNombre}.`,
+					error: `El alumno ya está inscripto en un curso del ciclo ${ciclo}: ${inscripcionDelCiclo.cursoNombre}.`,
 				},
 				{ status: 400 },
 			);
@@ -173,6 +191,9 @@ export async function POST(request: Request) {
 			snapsEtiquetas.forEach((snap) => {
 				if (snap.exists) {
 					const dataEtiqueta = snap.data()!;
+					// Solo las etiquetas activas del ciclo del curso (igual que la vista previa)
+					if (dataEtiqueta.activa !== true) return;
+					if (!esEtiquetaDelCiclo(dataEtiqueta, ciclo)) return;
 					if (dataEtiqueta.descuentoInscripcion > maxDescuentoPorcentaje) {
 						maxDescuentoPorcentaje = dataEtiqueta.descuentoInscripcion;
 						nombreDescuentoAplicado = dataEtiqueta.nombre;

@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
+	CopyPlus,
 	Tags,
 	Plus,
 	Loader2,
@@ -18,6 +19,10 @@ import { collection, getDocs, orderBy, query } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
 import { Button } from "@/components/ui/button";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { CICLO_INICIAL } from "@/lib/ciclos";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
+import { useCiclo } from "@/lib/useCiclo";
+import ImportarEtiquetasModal from "@/components/admin/etiquetas/ImportarEtiquetasModal";
 
 import EtiquetaModal, {
 	type EtiquetaDescuento as EtiquetaType,
@@ -203,6 +208,11 @@ function EtiquetaCard({
 export default function EtiquetasPage() {
 	const { adminData } = useAdminAuth();
 	const isAdmin = adminData?.rol === "admin";
+	// Las etiquetas son de cada ciclo: acá se ven y se crean las del ciclo del espacio
+	const ciclo = useCiclo();
+	const cicloAnterior = ciclo - 1;
+	const puedeCopiar = isAdmin && ciclo > CICLO_INICIAL;
+	const [isImportarOpen, setIsImportarOpen] = useState(false);
 
 	const [etiquetas, setEtiquetas] = useState<EtiquetaDescuento[]>([]);
 	const [isLoading, setIsLoading] = useState(true);
@@ -234,10 +244,12 @@ export default function EtiquetasPage() {
 				)
 					.then((snap) => {
 						setEtiquetas(
-							snap.docs.map((d) => ({
-								id: d.id,
-								...(d.data() as Omit<EtiquetaDescuento, "id">),
-							})),
+							snap.docs
+								.filter((d) => esEtiquetaDelCiclo(d.data(), ciclo))
+								.map((d) => ({
+									id: d.id,
+									...(d.data() as Omit<EtiquetaDescuento, "id">),
+								})),
 						);
 					})
 					.finally(() => setIsLoading(false));
@@ -255,10 +267,12 @@ export default function EtiquetasPage() {
 						orderBy("creadoEn", "desc"),
 					),
 				);
-				const data: EtiquetaDescuento[] = snap.docs.map((d) => ({
-					id: d.id,
-					...(d.data() as Omit<EtiquetaDescuento, "id">),
-				}));
+				const data: EtiquetaDescuento[] = snap.docs
+					.filter((d) => esEtiquetaDelCiclo(d.data(), ciclo))
+					.map((d) => ({
+						id: d.id,
+						...(d.data() as Omit<EtiquetaDescuento, "id">),
+					}));
 				setEtiquetas(data);
 			} catch (error) {
 				console.error("Error cargando etiquetas:", error);
@@ -267,7 +281,13 @@ export default function EtiquetasPage() {
 			}
 		};
 		fetchEtiquetas();
-	}, []);
+	}, [ciclo]);
+
+	// Para que el modal de importar marque las que ya están en este ciclo
+	const idsDelCiclo = useMemo(
+		() => new Set(etiquetas.map((e) => e.id)),
+		[etiquetas],
+	);
 
 	const etiquetasActivas = etiquetas.filter((e) => e.activa);
 	const etiquetasInactivas = etiquetas.filter((e) => !e.activa);
@@ -283,23 +303,36 @@ export default function EtiquetasPage() {
 								<Tags className="w-5 h-5 text-white" />
 							</div>
 							<h1 className="text-3xl font-bold text-[#252d62]">
-								Etiquetas de Descuento
+								Etiquetas de Descuento · {ciclo}
 							</h1>
 						</div>
 						<p className="text-sm text-gray-500 ml-13">
 							Gestioná las etiquetas para aplicar descuentos a alumnos según su
-							origen o convenio.
+							origen o convenio. Cada ciclo lectivo tiene las suyas: las de{" "}
+							{ciclo} solo descuentan en los cursos de {ciclo}.
 						</p>
 					</div>
 
 					{isAdmin && (
-						<Button
-							className="bg-[#252d62] hover:bg-[#1a2046] text-white font-bold flex items-center gap-2 self-start sm:self-auto"
-							onClick={handleOpenCreate}
-						>
-							<Plus className="w-4 h-4" />
-							Nueva Etiqueta
-						</Button>
+						<div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+							{puedeCopiar && (
+								<Button
+									variant="outline"
+									className="border-[#252d62]/30 text-[#252d62] hover:bg-[#252d62]/5 font-bold flex items-center gap-2"
+									onClick={() => setIsImportarOpen(true)}
+								>
+									<CopyPlus className="w-4 h-4" />
+									Copiar etiquetas desde {cicloAnterior}
+								</Button>
+							)}
+							<Button
+								className="bg-[#252d62] hover:bg-[#1a2046] text-white font-bold flex items-center gap-2"
+								onClick={handleOpenCreate}
+							>
+								<Plus className="w-4 h-4" />
+								Nueva Etiqueta
+							</Button>
+						</div>
 					)}
 				</div>
 
@@ -357,21 +390,38 @@ export default function EtiquetasPage() {
 						</div>
 						<div>
 							<h3 className="text-lg font-bold text-gray-700 mb-1">
-								No hay etiquetas creadas
+								No hay etiquetas en {ciclo}
 							</h3>
 							<p className="text-sm text-gray-400 max-w-sm">
-								Creá la primera etiqueta de descuento para poder asignarla a
-								alumnos y aplicar beneficios de forma automática.
+								{puedeCopiar
+									? `Copiá las de ${cicloAnterior} o creá una nueva para asignarla a alumnos y aplicar beneficios de forma automática.`
+									: "Creá la primera etiqueta de descuento para poder asignarla a alumnos y aplicar beneficios de forma automática."}
 							</p>
 						</div>
 						{isAdmin && (
-							<Button
-								className="bg-[#252d62] hover:bg-[#1a2046] text-white font-bold flex items-center gap-2 mt-2"
-								onClick={handleOpenCreate}
-							>
-								<Plus className="w-4 h-4" />
-								Crear primera etiqueta
-							</Button>
+							<div className="flex flex-wrap justify-center gap-2 mt-2">
+								{puedeCopiar && (
+									<Button
+										className="bg-[#252d62] hover:bg-[#1a2046] text-white font-bold flex items-center gap-2"
+										onClick={() => setIsImportarOpen(true)}
+									>
+										<CopyPlus className="w-4 h-4" />
+										Copiar etiquetas desde {cicloAnterior}
+									</Button>
+								)}
+								<Button
+									variant={puedeCopiar ? "outline" : "default"}
+									className={
+										puedeCopiar
+											? "border-[#252d62]/30 text-[#252d62] font-bold flex items-center gap-2"
+											: "bg-[#252d62] hover:bg-[#1a2046] text-white font-bold flex items-center gap-2"
+									}
+									onClick={handleOpenCreate}
+								>
+									<Plus className="w-4 h-4" />
+									Crear primera etiqueta
+								</Button>
+							</div>
 						)}
 					</div>
 				) : (
@@ -423,7 +473,18 @@ export default function EtiquetasPage() {
 				onClose={() => setIsModalOpen(false)}
 				onSuccess={handleSuccess}
 				etiquetaToEdit={etiquetaToEdit}
+				ciclo={ciclo}
 			/>
+			{puedeCopiar && (
+				<ImportarEtiquetasModal
+					isOpen={isImportarOpen}
+					onClose={() => setIsImportarOpen(false)}
+					onImportadas={handleSuccess}
+					cicloOrigen={cicloAnterior}
+					cicloDestino={ciclo}
+					idsDestino={idsDelCiclo}
+				/>
+			)}
 		</>
 	);
 }

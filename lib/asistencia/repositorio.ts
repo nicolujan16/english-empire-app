@@ -33,8 +33,9 @@ import {
 import { auth, db } from "@/lib/firebaseConfig";
 import { crearCuentaSecretario } from "@/lib/services/adminsServices";
 import { crearCuentaProfesor } from "@/lib/services/teachersServices";
+import { cicloDelDoc } from "@/lib/ciclos";
 import { interpretarHorarios, vigenciaDelCurso } from "./cursosInstituto";
-import { diaSemanaDeFecha, fechaAR, fechaHoraAR, horaAR, minutosEntre } from "./fechas";
+import { diaSemanaDeFecha, fechaHoraAR, horaAR, minutosEntre } from "./fechas";
 import { leerDiasAsignados, titularesDelDia } from "./titulares";
 import {
 	idClaseDictada,
@@ -67,6 +68,8 @@ export const COL = {
 	diasEspeciales: "DiasEspeciales",
 	fichadas: "Fichadas",
 	recibos: "RecibosPersonal",
+	recibosManuales: "RecibosManuales",
+	clasesParticulares: "ClasesParticulares",
 	recibosImagenes: "RecibosPersonalImagenes",
 	// Resumen que ve la dueña del recibo ("Mis recibos"), sin porcentajes ni montos fijos
 	recibosPublicados: "RecibosPersonalPublicados",
@@ -159,8 +162,6 @@ export interface OpcionesLectura {
 	 * se lo niegan a las secretarias).
 	 */
 	conLiquidacion?: boolean;
-	/** Año de la vigencia de los cursos (los cursos del instituto no guardan año). Por defecto, el actual */
-	anio?: number;
 }
 
 export interface RepositorioCarga {
@@ -293,8 +294,6 @@ export interface RepositorioCarga {
 
 const uidActual = () => auth.currentUser?.uid ?? "desconocido";
 
-const anioActual = () => Number(fechaAR(new Date()).slice(0, 4));
-
 export const aDate = (v: unknown): Date | null =>
 	v instanceof Timestamp ? v.toDate() : null;
 
@@ -316,7 +315,7 @@ export const cambio = (
 	en: Timestamp.now(), // serverTimestamp() no funciona dentro de arrays
 });
 
-const historialDesde = (raw: unknown): CambioHistorial[] =>
+export const historialDesde = (raw: unknown): CambioHistorial[] =>
 	Array.isArray(raw)
 		? raw.map((h: DocumentData) => ({
 				campo: String(h.campo ?? ""),
@@ -373,13 +372,12 @@ export const aProfesora = (id: string, d: DocumentData): Persona => ({
 export const aCurso = (
 	id: string,
 	d: DocumentData,
-	anio: number,
 	titulares: { persona: Persona; dias: DiaSemana[] | null }[],
 	liq: DocumentData | null,
 	inscriptos: number | null,
 ): Curso => {
 	const { horarios, diasDeClase, sinInterpretar } = interpretarHorarios(d.horarios);
-	const { fechaInicio, fechaFin } = vigenciaDelCurso(d, anio);
+	const { fechaInicio, fechaFin } = vigenciaDelCurso(d);
 	const manual = numeroONull(liq?.cantidadAlumnosManual);
 	const porcentajes: Record<string, number> =
 		liq?.porcentajes && typeof liq.porcentajes === "object"
@@ -392,6 +390,7 @@ export const aCurso = (
 	return {
 		id,
 		nombre: d.nombre ?? "",
+		ciclo: cicloDelDoc(d),
 		activo: (d.active ?? d.activo) !== false,
 		profesoraIds: titulares.map((t) => t.persona.id),
 		profesoraNombres: titulares.map((t) => nombreCompleto(t.persona)),
@@ -562,7 +561,6 @@ export const repositorioFirestore: RepositorioCarga = {
 
 	suscribirCursos(cb, onError, opciones = {}) {
 		const conLiq = opciones.conLiquidacion === true;
-		const anio = opciones.anio ?? anioActual();
 		let cursos: { id: string; d: DocumentData }[] = [];
 		let teachers: { persona: Persona; cursos: string[]; diasAsignados: unknown }[] = [];
 		let liquidaciones = new Map<string, DocumentData>();
@@ -578,7 +576,6 @@ export const repositorioFirestore: RepositorioCarga = {
 				return aCurso(
 					id,
 					d,
-					anio,
 					titulares,
 					conLiq ? (liquidaciones.get(id) ?? null) : null,
 					conLiq ? (inscriptos.get(id) ?? null) : null,

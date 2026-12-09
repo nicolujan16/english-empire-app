@@ -24,11 +24,15 @@ import {
 	getDocs,
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { CICLO_INICIAL, cicloDelDoc } from "@/lib/ciclos";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
 
 // ─── Helper: descuento máximo de inscripción para un alumno ──────────────────
 
+/** Solo cuentan las etiquetas del ciclo del curso (lib/etiquetas.ts) */
 async function getMaxDescuentoInscripcion(
 	etiquetaIds: string[],
+	ciclo: number,
 ): Promise<{ porcentaje: number; nombre: string } | null> {
 	if (!etiquetaIds || etiquetaIds.length === 0) return null;
 	try {
@@ -39,6 +43,7 @@ async function getMaxDescuentoInscripcion(
 		let maxNombre = "";
 		snap.docs.forEach((d) => {
 			if (!etiquetaIds.includes(d.id)) return;
+			if (!esEtiquetaDelCiclo(d.data(), ciclo)) return;
 			const pct: number = d.data().descuentoInscripcion ?? 0;
 			if (pct > maxPorcentaje) {
 				maxPorcentaje = pct;
@@ -70,6 +75,7 @@ function CheckoutContent() {
 	const [courseInfo, setCourseInfo] = useState({
 		name: "Cargando curso...",
 		price: 0,
+		ciclo: CICLO_INICIAL,
 		isLoading: true,
 	});
 	const [studentInfo, setStudentInfo] = useState({
@@ -111,6 +117,7 @@ function CheckoutContent() {
 					setCourseInfo({
 						name: data.nombre || "Curso sin nombre",
 						price: data.inscripcion,
+						ciclo: cicloDelDoc(data),
 						isLoading: false,
 					});
 				} else {
@@ -211,8 +218,8 @@ function CheckoutContent() {
 			setDescuento(null);
 			return;
 		}
-		getMaxDescuentoInscripcion(etiquetaIds).then(setDescuento);
-	}, [etiquetaIds]);
+		getMaxDescuentoInscripcion(etiquetaIds, courseInfo.ciclo).then(setDescuento);
+	}, [etiquetaIds, courseInfo.ciclo]);
 
 	// ── Precios finales ───────────────────────────────────────────────────────
 	const precioOriginal = courseInfo.price;

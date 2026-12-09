@@ -27,6 +27,7 @@ import {
 } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { auth, db } from "@/lib/firebaseConfig";
+import { cicloDelDoc, nombreConCiclo } from "@/lib/ciclos";
 import Link from "next/link";
 
 interface TeacherData {
@@ -69,11 +70,17 @@ export default function ProfesoresPage() {
 			const promesas = cursosIds.map((id) => getDoc(doc(db, "Cursos", id)));
 			const snaps = await Promise.all(promesas);
 
-			const cursosList: CursoAsignado[] = [];
+			const cursosList: (CursoAsignado & { ciclo: number })[] = [];
+			const anioActual = new Date().getFullYear();
 
 			snaps.forEach((d) => {
-				// Solo mostramos el curso si existe y sigue activo
-				if (d.exists() && d.data().active !== false) {
+				// Solo mostramos el curso si existe, sigue activo y su ciclo lectivo ya empezó
+				// (los de 2027 se pueden asignar antes, pero aparecen recién en 2027)
+				if (
+					d.exists() &&
+					d.data().active !== false &&
+					cicloDelDoc(d.data()) <= anioActual
+				) {
 					const data = d.data();
 					let horarioFinal = "Horario a definir";
 
@@ -92,6 +99,7 @@ export default function ProfesoresPage() {
 						id: d.id,
 						nombre: data.nombre,
 						horario: horarioFinal,
+						ciclo: cicloDelDoc(data),
 					});
 				}
 			});
@@ -99,7 +107,13 @@ export default function ProfesoresPage() {
 			// Ordenamos alfabéticamente para que se vea prolijo
 			cursosList.sort((a, b) => a.nombre.localeCompare(b.nombre));
 
-			setCursos(cursosList);
+			// Si tiene cursos de dos ciclos (ej.: Kinder A 2026 y 2027), el nombre lleva el año
+			const variosCiclos = new Set(cursosList.map((c) => c.ciclo)).size > 1;
+			setCursos(
+				cursosList.map(({ ciclo, ...c }) =>
+					variosCiclos ? { ...c, nombre: nombreConCiclo(c.nombre, ciclo) } : c,
+				),
+			);
 		} catch (err) {
 			console.error("Error trayendo cursos:", err);
 		}

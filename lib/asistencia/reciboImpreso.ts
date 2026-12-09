@@ -8,8 +8,10 @@ import type {
 	ClaseLiquidada,
 	CursoLiquidado,
 	LineaRecibo,
+	ParticularLiquidada,
 	Persona,
 	Recibo,
+	ReciboManual,
 	ReemplazoLiquidado,
 	Rol,
 } from "./tipos";
@@ -62,6 +64,12 @@ export const formatearNumero = (numero: number, anio: number) =>
 export const nombreParaRecibo = (p: Pick<Persona, "nombre" | "apellido">) =>
 	[p.apellido.trim(), p.nombre.trim()].filter(Boolean).join(", ");
 
+/** "Pérez, Ana María" → "Ana" (para saludar al compartir el recibo) */
+export const primerNombre = (nombreRecibo: string) => {
+	const nombres = nombreRecibo.includes(",") ? nombreRecibo.split(",")[1] : nombreRecibo;
+	return nombres.trim().split(/\s+/)[0] ?? "";
+};
+
 /** 5760 → "96 HS"; 1270 → "21 HS 10 MIN" */
 export const horasRecibo = (minutos: number) => {
 	const h = Math.floor(minutos / 60);
@@ -88,9 +96,11 @@ export function lineasDelRecibo(r: {
 	clases: ClaseLiquidada[];
 	cursos: CursoLiquidado[];
 	reemplazos?: ReemplazoLiquidado[];
+	particulares?: ParticularLiquidada[];
 	totalAPagar: number;
 }): LineaRecibo[] {
 	const reemplazos = r.reemplazos ?? [];
+	const lineasParticulares = lineasDeParticulares(r.particulares ?? []);
 	const lineasHoras: LineaRecibo[] =
 		r.totalMinutos === null
 			? []
@@ -119,7 +129,12 @@ export function lineasDelRecibo(r: {
 					: 0,
 			total: c.total,
 		}));
-		return [...lineasHoras, ...lineasCursos, ...lineasDeReemplazos(reemplazos)];
+		return [
+			...lineasHoras,
+			...lineasCursos,
+			...lineasDeReemplazos(reemplazos),
+			...lineasParticulares,
+		];
 	}
 
 	const grupos = new Map<string, LineaRecibo & { n: number; orden: string }>();
@@ -144,14 +159,44 @@ export function lineasDelRecibo(r: {
 			});
 	});
 
-	return [...grupos.values()]
-		.sort((a, b) => a.orden.localeCompare(b.orden))
-		.map(({ concepto, precio, total, n }) => ({
-			concepto,
-			cantidad: `${n} CL`,
-			precio,
-			total: Math.round(total * 100) / 100,
-		}));
+	return [
+		...[...grupos.values()]
+			.sort((a, b) => a.orden.localeCompare(b.orden))
+			.map(({ concepto, precio, total, n }) => ({
+				concepto,
+				cantidad: `${n} CL`,
+				precio,
+				total: Math.round(total * 100) / 100,
+			})),
+		...lineasParticulares,
+	];
+}
+
+/**
+ * Clases particulares agrupadas por detalle y monto: "CLASE PARTICULAR (JUAN PÉREZ)",
+ * "2 CL", el monto de cada una y el total.
+ */
+function lineasDeParticulares(particulares: ParticularLiquidada[]): LineaRecibo[] {
+	const grupos = new Map<string, { linea: LineaRecibo; n: number }>();
+	particulares.forEach((p) => {
+		const detalle = p.detalle.trim().toUpperCase();
+		const concepto = detalle ? `CLASE PARTICULAR (${detalle})` : "CLASE PARTICULAR";
+		const clave = `${concepto}|${p.monto}`;
+		const g = grupos.get(clave);
+		if (g) {
+			g.n++;
+			g.linea.total += p.monto;
+		} else
+			grupos.set(clave, {
+				linea: { concepto, cantidad: "", precio: p.monto, total: p.monto },
+				n: 1,
+			});
+	});
+	return [...grupos.values()].map(({ linea, n }) => ({
+		...linea,
+		cantidad: `${n} CL`,
+		total: Math.round(linea.total * 100) / 100,
+	}));
 }
 
 /** Reemplazos agrupados por curso, tipo y valor de la clase: primero los que suman */
@@ -204,6 +249,17 @@ export const impresoDesdeRecibo = (r: Recibo): DatosReciboImpreso =>
 				lineas: lineasDelRecibo(r),
 				total: r.totalAPagar,
 			};
+
+/** Lo que se imprime de un recibo manual: tal cual se cargó */
+export const impresoDesdeReciboManual = (r: ReciboManual): DatosReciboImpreso => ({
+	numeroTexto: r.numeroTexto,
+	fechaEmision: r.fechaEmision,
+	periodo: r.periodo,
+	nombreRecibo: r.nombreRecibo,
+	dni: r.dni,
+	lineas: r.lineas,
+	total: r.total,
+});
 
 /** Suma de los renglones, redondeada a centavos (el total de un recibo editado) */
 export const totalDeLineas = (lineas: LineaRecibo[]) =>

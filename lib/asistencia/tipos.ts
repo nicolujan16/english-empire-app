@@ -65,6 +65,8 @@ export interface HorarioCurso {
 export interface Curso {
 	id: string;
 	nombre: string;
+	/** Ciclo lectivo (Cursos.ciclo; lib/ciclos.ts): de ahí sale el año de la vigencia */
+	ciclo: number;
 	activo: boolean;
 	/** Profesoras del curso (Teachers.cursosAsignados): cobran su pago mensual */
 	profesoraIds: string[];
@@ -266,6 +268,36 @@ export interface ReemplazoLiquidado {
 }
 
 /**
+ * ClasesParticulares/{id}: una clase particular que carga Juan a mano (fuera de los
+ * cursos), con lo que cobra quien la dio. Suma ese monto a su recibo. Solo director:
+ * tiene dinero, así que las secretarias no la leen ni la cargan.
+ */
+export interface ClaseParticular {
+	id: string;
+	fecha: string; // "YYYY-MM-DD"
+	horaInicio: string; // "18:00"
+	horaFin: string;
+	profesoraId: string;
+	profesoraNombre: string;
+	/** Lo que cobra quien la dio por esta clase */
+	monto: number;
+	/** Opcional: alumno o detalle ("Juan Pérez - apoyo escolar"). Va al recibo */
+	detalle: string;
+	estado: "Activa" | "Anulada";
+	historial: CambioHistorial[];
+}
+
+/** Una clase particular en el recibo (array `particulares`) */
+export interface ParticularLiquidada {
+	claseId: string; // = id de ClasesParticulares
+	fecha: string;
+	horaInicio: string;
+	horaFin: string;
+	detalle: string;
+	monto: number;
+}
+
+/**
  * Una clase que dio la profesora en el mes: va en el array `clases` del recibo
  * como control de asistencia (no define el monto, que es mensual fijo).
  */
@@ -345,6 +377,7 @@ export interface Recibo {
 	clases: ClaseLiquidada[]; // las clases que dio (control de asistencia)
 	cursos: CursoLiquidado[]; // pago mensual de los cursos de los que es titular (recibos viejos: [])
 	reemplazos: ReemplazoLiquidado[]; // lo que suma o resta por reemplazos (secretarias también)
+	particulares: ParticularLiquidada[]; // clases particulares (recibos viejos: [])
 	/** Lo calculado al generar. Si hay edición, lo que se paga es `edicion.total` (ver totalDelRecibo) */
 	totalAPagar: number;
 	/** Cambios a mano del director (null = se imprime lo calculado) */
@@ -353,8 +386,42 @@ export interface Recibo {
 	/** Versión del recibo que tiene guardada la imagen (RecibosImagenes) */
 	imagenVersion: number | null;
 	generadoEn: Date | null;
+	/** Último envío por email de esta versión (volver a generarlo lo borra) */
 	enviadoEn: Date | null;
+	enviadoA: string | null;
 }
+
+/**
+ * RecibosManuales/{id}: recibo cargado a mano por el director para alguien que no es
+ * secretaria ni profesora (la community manager, el servicio de limpieza...). No sale
+ * de ningún cálculo: se imprime tal cual. Comparte la numeración con los demás recibos
+ * y su imagen va a RecibosPersonalImagenes con el mismo id (que empieza con "manual_").
+ */
+export interface ReciboManual {
+	id: string;
+	periodo: string; // "YYYY-MM"
+	/** Escrita a mano: "Community Manager", "Servicio de limpieza"... (no se imprime) */
+	categoria: string;
+	nombreRecibo: string;
+	dni: string | null;
+	fechaEmision: string; // "YYYY-MM-DD"
+	lineas: LineaRecibo[];
+	total: number;
+	numero: number | null;
+	numeroTexto: string | null;
+	version: number;
+	imagenVersion: number | null;
+	generadoEn: Date | null;
+	/** Último envío por email de esta versión (guardar cambios lo borra) */
+	enviadoEn: Date | null;
+	enviadoA: string | null;
+}
+
+/** Lo que se carga en el formulario de un recibo manual */
+export type DatosReciboManual = Pick<
+	ReciboManual,
+	"categoria" | "nombreRecibo" | "dni" | "fechaEmision" | "lineas" | "total"
+>;
 
 /** Lo que se paga según el recibo: lo editado a mano si hay, si no lo calculado */
 export const totalDelRecibo = (r: Pick<Recibo, "edicion" | "totalAPagar">) =>

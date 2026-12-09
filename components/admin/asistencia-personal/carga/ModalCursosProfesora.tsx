@@ -29,6 +29,7 @@ import { DIAS_SEMANA } from "@/lib/asistencia/fechas";
 import type { RepositorioCarga } from "@/lib/asistencia/repositorio";
 import { nombreCompleto, type Curso, type Persona } from "@/lib/asistencia/tipos";
 import { mensajeDeError, type Notificar } from "./ui";
+import { nombreConCiclo } from "@/lib/ciclos";
 
 const diaCorto = (d: number) => DIAS_SEMANA.find((x) => x.valor === d)?.corto ?? "?";
 
@@ -68,10 +69,18 @@ export default function ModalCursosProfesora({
 	const porId = new Map(cursos.map((c) => [c.id, c]));
 	// Tal cual está en Teachers.cursosAsignados (como en Configuración), incluso cursos borrados
 	const asignados = (profesora.cursoIds ?? []).map((id) => ({ id, curso: porId.get(id) }));
-	// Para elegir: activos primero, después los inactivos
+	// Para elegir: el ciclo más nuevo primero; en cada ciclo, activos primero y después inactivos
 	const opciones = [...cursos].sort((a, b) =>
-		a.activo === b.activo ? a.nombre.localeCompare(b.nombre) : a.activo ? -1 : 1,
+		a.ciclo !== b.ciclo
+			? b.ciclo - a.ciclo
+			: a.activo === b.activo
+				? a.nombre.localeCompare(b.nombre)
+				: a.activo
+					? -1
+					: 1,
 	);
+	// Puede haber un "Kinder A" por ciclo: el nombre lleva el año
+	const nombreDe = (c: Curso) => nombreConCiclo(c.nombre, c.ciclo);
 
 	const asignar = async (cursoId: string) => {
 		if (!cursoId) return;
@@ -79,7 +88,8 @@ export default function ModalCursosProfesora({
 		setError(null);
 		try {
 			await repo.asignarCursoAProfesora(profesora.id, cursoId);
-			notificar(`${porId.get(cursoId)?.nombre ?? "Curso"} asignado a ${profesora.nombre}.`);
+			const curso = porId.get(cursoId);
+			notificar(`${curso ? nombreDe(curso) : "Curso"} asignado a ${profesora.nombre}.`);
 			setEligiendo(false);
 		} catch (e) {
 			setError(mensajeDeError(e));
@@ -94,7 +104,7 @@ export default function ModalCursosProfesora({
 		try {
 			await repo.quitarCursoAProfesora(profesora.id, cursoId);
 			notificar(
-				`${porId.get(cursoId)?.nombre ?? "El curso"} ya no está asignado a ${profesora.nombre}.`,
+				`${porId.has(cursoId) ? nombreDe(porId.get(cursoId)!) : "El curso"} ya no está asignado a ${profesora.nombre}.`,
 			);
 		} catch (e) {
 			setError(mensajeDeError(e));
@@ -163,7 +173,7 @@ export default function ModalCursosProfesora({
 										const yaLoTiene = profesora.cursoIds?.includes(c.id) ?? false;
 										return (
 											<option key={c.id} value={c.id} disabled={yaLoTiene}>
-												{c.nombre}
+												{nombreDe(c)}
 												{!c.activo ? " (inactivo)" : ""}
 												{yaLoTiene ? " ✓ ya lo tiene" : ""}
 											</option>
@@ -204,7 +214,7 @@ export default function ModalCursosProfesora({
 										<p
 											className={`text-sm font-semibold truncate ${curso ? "text-gray-800" : "text-gray-400 italic"}`}
 										>
-											{curso?.nombre ?? "Curso eliminado"}
+											{curso ? nombreDe(curso) : "Curso eliminado"}
 											{curso && !curso.activo && (
 												<span className="ml-1.5 text-[10px] font-bold uppercase text-gray-400">
 													Inactivo
@@ -223,7 +233,7 @@ export default function ModalCursosProfesora({
 										onClick={() => quitar(id)}
 										disabled={quitandoId !== null}
 										title="Quitar curso"
-										aria-label={`Quitar ${curso?.nombre ?? "curso"}`}
+										aria-label={`Quitar ${curso ? nombreDe(curso) : "curso"}`}
 										className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50 shrink-0"
 									>
 										{quitandoId === id ? (

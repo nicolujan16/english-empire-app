@@ -21,6 +21,9 @@ import CuotasTable from "@/components/admin/cuotas/CuotasTable";
 import RegistrarCuotaModal from "@/components/admin/cuotas/RegistrarCuotaModal";
 import { collection, getDocs, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { cicloDelDoc } from "@/lib/ciclos";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
+import { useCiclo } from "@/lib/useCiclo";
 
 interface CursoOption {
 	id: string;
@@ -59,12 +62,37 @@ function calcularMesMaximo(hoy: Date): { anio: number; mes: number } {
 	return { anio, mes };
 }
 
+/**
+ * Meses que se pueden ver en el espacio de un ciclo: los de su año (las cuotas de un ciclo
+ * son de su año, `anio` == ciclo). Hasta el mes máximo si el ciclo es el actual o uno que
+ * viene; todos si ya pasó. Si todavía no hay ninguno, enero del ciclo.
+ */
+function mesesDelCiclo(ciclo: number, mesMaximo: { anio: number; mes: number }) {
+	const options: { value: string; label: string }[] = [];
+	for (let i = 1; i <= 12; i++) {
+		if (ciclo > mesMaximo.anio || (ciclo === mesMaximo.anio && i > mesMaximo.mes)) break;
+		options.push({
+			value: `${ciclo}-${String(i).padStart(2, "0")}`,
+			label: `${MESES_NOMBRES[i - 1]} ${ciclo}`,
+		});
+	}
+	if (options.length === 0) options.push({ value: `${ciclo}-01`, label: `Enero ${ciclo}` });
+	return options;
+}
+
 export default function CuotasPage() {
 	const today = new Date();
 	const currentYear = today.getFullYear();
 	const currentMonthValue = `${currentYear}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+	// Ciclo del espacio del panel: sus cuotas son las de su año
+	const ciclo = useCiclo();
 
 	const mesMaximo = calcularMesMaximo(today);
+	const monthOptions = mesesDelCiclo(ciclo, mesMaximo);
+	// Mes inicial: el actual si es del ciclo; si no, el último que se puede ver
+	const mesInicial = monthOptions.some((o) => o.value === currentMonthValue)
+		? currentMonthValue
+		: monthOptions[monthOptions.length - 1].value;
 
 	const [printTrigger, setPrintTrigger] = useState(0);
 
@@ -72,7 +100,7 @@ export default function CuotasPage() {
 	const [isGenerarModalOpen, setIsGenerarModalOpen] = useState(false);
 	const [generarStep, setGenerarStep] = useState<"selection" | "loading" | "result">("selection");
 	const [generarMes, setGenerarMes] = useState(today.getMonth() + 1);
-	const [generarAnio, setGenerarAnio] = useState(2026);
+	const generarAnio = ciclo;
 	const [generarResult, setGenerarResult] = useState<{
 		ok: boolean;
 		mes: number;
@@ -86,7 +114,6 @@ export default function CuotasPage() {
 	const openGenerarModal = () => {
 		setGenerarStep("selection");
 		setGenerarMes(today.getMonth() + 1);
-		setGenerarAnio(2026);
 		setGenerarResult(null);
 		setIsGenerarModalOpen(true);
 	};
@@ -124,7 +151,8 @@ export default function CuotasPage() {
 
 	const [isModalOpen, setIsModalOpen] = useState(false);
 	const [refreshTrigger, setRefreshTrigger] = useState(0);
-	const [selectedMonth, setSelectedMonth] = useState(currentMonthValue);
+	// Cada ciclo es otra ruta (/cuotas y /2027/cuotas): la página se monta de nuevo al cambiar
+	const [selectedMonth, setSelectedMonth] = useState(mesInicial);
 	const [preloadedDni, setPreloadedDni] = useState("");
 
 	useEffect(() => {
@@ -135,18 +163,22 @@ export default function CuotasPage() {
 					where("active", "==", true),
 				);
 				const cursosSnap = await getDocs(qCursos);
-				const cursosList: CursoOption[] = cursosSnap.docs.map((doc) => ({
-					id: doc.id,
-					nombre: doc.data().nombre,
-				}));
+				const cursosList: CursoOption[] = cursosSnap.docs
+					.filter((doc) => cicloDelDoc(doc.data()) === ciclo)
+					.map((doc) => ({
+						id: doc.id,
+						nombre: doc.data().nombre,
+					}));
 				cursosList.sort((a, b) => a.nombre.localeCompare(b.nombre));
 				setActiveCourses(cursosList);
 
 				const tagsSnap = await getDocs(collection(db, "EtiquetasDescuento"));
-				const tagsList: TagOption[] = tagsSnap.docs.map((doc) => ({
-					id: doc.id,
-					nombre: doc.data().nombre,
-				}));
+				const tagsList: TagOption[] = tagsSnap.docs
+					.filter((doc) => esEtiquetaDelCiclo(doc.data(), ciclo))
+					.map((doc) => ({
+						id: doc.id,
+						nombre: doc.data().nombre,
+					}));
 				tagsList.sort((a, b) => a.nombre.localeCompare(b.nombre));
 				setActiveTags(tagsList);
 			} catch (error) {
@@ -154,32 +186,8 @@ export default function CuotasPage() {
 			}
 		};
 		fetchSelectOptions();
-	}, []);
+	}, [ciclo]);
 
-	const generateMonthOptions = () => {
-		const options = [];
-		for (let i = 1; i <= 12; i++) {
-			const anioMes = currentYear;
-			if (
-				anioMes > mesMaximo.anio ||
-				(anioMes === mesMaximo.anio && i > mesMaximo.mes)
-			)
-				break;
-			const monthNumber = String(i).padStart(2, "0");
-			const value = `${anioMes}-${monthNumber}`;
-			const label = `${MESES_NOMBRES[i - 1]} ${anioMes}`;
-			options.push({ value, label });
-		}
-		if (mesMaximo.mes === 1 && mesMaximo.anio > currentYear) {
-			options.push({
-				value: `${mesMaximo.anio}-01`,
-				label: `Enero ${mesMaximo.anio}`,
-			});
-		}
-		return options;
-	};
-
-	const monthOptions = generateMonthOptions();
 	const [selAnio, selMes] = selectedMonth.split("-").map(Number);
 	const mesActual = today.getMonth() + 1;
 	const anioActual = today.getFullYear();
@@ -198,7 +206,7 @@ export default function CuotasPage() {
 					</div>
 					<div>
 						<h1 className="text-2xl font-bold text-[#252d62]">
-							Gestión de Cuotas
+							Gestión de Cuotas · {ciclo}
 						</h1>
 						<p className="text-gray-500 text-sm mt-1">
 							Control mensual de pagos, morosidad y cobros en efectivo.
@@ -388,16 +396,10 @@ export default function CuotasPage() {
 									</div>
 									<div className="flex-1 space-y-2 text-left">
 										<label className="text-sm font-semibold text-gray-700">Año</label>
-										<select 
-											value={generarAnio} 
-											onChange={(e) => setGenerarAnio(Number(e.target.value))}
-											className="w-full px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#252d62]/20"
-										>
-											<option value={2024}>2024</option>
-											<option value={2025}>2025</option>
-											<option value={2026}>2026</option>
-											<option value={2027}>2027</option>
-										</select>
+										{/* El año es el del ciclo del espacio: sus cuotas son las de su año */}
+										<div className="w-full px-3 py-2 border border-gray-200 rounded-lg bg-gray-50 text-gray-700">
+											{generarAnio}
+										</div>
 									</div>
 								</div>
 

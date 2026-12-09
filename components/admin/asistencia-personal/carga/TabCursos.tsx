@@ -62,6 +62,7 @@ import {
 	mensajeDeError,
 	type Notificar,
 } from "./ui";
+import { useCiclo, useRutaCiclo } from "@/lib/useCiclo";
 
 const diaCorto = (d: DiaSemana) =>
 	DIAS_SEMANA.find((x) => x.valor === d)?.corto ?? "?";
@@ -147,6 +148,9 @@ export default function TabCursos({
 }) {
 	const [busqueda, setBusqueda] = useState("");
 	const [verInactivos, setVerInactivos] = useState(false);
+	// La liquidación de cursos es por ciclo: solo los del espacio en que se está (/ o /2027)
+	const ciclo = useCiclo();
+	const ruta = useRutaCiclo();
 
 	const [editando, setEditando] = useState<Curso | null>(null);
 	const [form, setForm] = useState<LiquidacionCursoInput | null>(null);
@@ -166,12 +170,13 @@ export default function TabCursos({
 		const q = busqueda.trim().toLowerCase();
 		return cursos.filter(
 			(c) =>
+				c.ciclo === ciclo &&
 				(verInactivos || c.activo) &&
 				(!q ||
 					c.nombre.toLowerCase().includes(q) ||
 					c.profesoraNombres.some((n) => n.toLowerCase().includes(q))),
 		);
-	}, [cursos, busqueda, verInactivos]);
+	}, [cursos, busqueda, verInactivos, ciclo]);
 
 	const abrirEdicion = (c: Curso) => {
 		setEditando(c);
@@ -318,7 +323,7 @@ export default function TabCursos({
 					Mostrar inactivos
 				</label>
 				<Link
-					href="/admin/cursos"
+					href={ruta("/admin/cursos")}
 					className="flex items-center gap-2 text-sm font-bold text-[#252d62] hover:text-[#4338ca] px-2"
 				>
 					<ExternalLink className="w-4 h-4" /> Crear o editar cursos

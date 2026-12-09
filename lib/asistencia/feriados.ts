@@ -15,9 +15,30 @@
  *  - La Rioja: Ley provincial 9.844 (20/5, 4/8 y 31/12) y el calendario 2026
  *    publicado por los medios públicos de la provincia (suma 1/3 y 12/11).
  * Si un año el Gobierno mueve un feriado distinto a la regla, se corrige en AJUSTES_POR_ANIO.
+ *
+ * Habilitación por año: desde 2027, los predeterminados de un año cuentan para el
+ * calendario y los recibos recién cuando el director los genera desde Feriados
+ * (`Ciclos/{anio}.feriados.habilitados`). Hasta entonces se ven como vista previa.
+ * 2026 y los anteriores ya estaban en uso: quedan habilitados sin marca.
+ * Los días cargados a mano cuentan siempre.
  */
+import { CICLO_INICIAL } from "@/lib/ciclos";
 import { diaSemanaDeFecha, sumarDias } from "./fechas";
 import type { DiaEspecial } from "./tipos";
+
+/** ¿Los feriados predeterminados de ese año cuentan? */
+export type FeriadosHabilitados = (anio: number) => boolean;
+
+/** Para la vista previa de Feriados: muestra todos, habilitados o no */
+export const TODOS_HABILITADOS: FeriadosHabilitados = () => true;
+
+/** ¿Están habilitados los feriados del año? `cicloDoc` es el doc de `Ciclos/{anio}` */
+export const feriadosHabilitadosEn = (
+	anio: number,
+	cicloDoc: { feriados?: unknown } | undefined | null,
+): boolean =>
+	anio <= CICLO_INICIAL ||
+	(cicloDoc?.feriados as { habilitados?: unknown } | undefined)?.habilitados === true;
 
 export type AmbitoFeriado = "nacional" | "provincial";
 
@@ -118,6 +139,12 @@ const AJUSTES_POR_ANIO: Record<
 		],
 	},
 };
+
+/**
+ * ¿El año tiene cargados los días que decreta el Gobierno (turísticos, extraordinarios)?
+ * Para 2027 todavía no: a diciembre de 2026 el Gobierno no los había publicado.
+ */
+export const tieneAjustesDelAnio = (anio: number) => anio in AJUSTES_POR_ANIO;
 
 function feriadosBase(anio: number): FeriadoBase[] {
 	const pascua = domingoDePascua(anio);
@@ -241,7 +268,7 @@ export const predeterminadoComoDia = (
 });
 
 /** Años (como número) que toca el rango [desde, hasta] */
-const aniosDelRango = (desde: string, hasta: string) => {
+export const aniosDelRango = (desde: string, hasta: string) => {
 	const anios: number[] = [];
 	for (let a = Number(desde.slice(0, 4)); a <= Number(hasta.slice(0, 4)); a++)
 		anios.push(a);
@@ -255,14 +282,18 @@ const aniosDelRango = (desde: string, hasta: string) => {
  *
  * `guardados` son los docs de `DiasEspeciales`. Los que tienen id de predeterminado
  * pero ya no coinciden con ninguno (porque cambió una fecha en AJUSTES) se ignoran.
+ *
+ * `habilitados` dice de qué años se suman los predeterminados (ver arriba).
  */
 export function combinarDiasEspeciales(
 	guardados: DiaEspecial[],
 	desde: string,
 	hasta: string,
+	habilitados: FeriadosHabilitados,
 ): DiaEspecial[] {
 	const porId = new Map(guardados.map((g) => [g.id, g]));
 	const predeterminados = aniosDelRango(desde, hasta)
+		.filter(habilitados)
 		.flatMap(feriadosPredeterminados)
 		.filter((p) => p.fecha >= desde && p.fecha <= hasta)
 		.map((p) => {

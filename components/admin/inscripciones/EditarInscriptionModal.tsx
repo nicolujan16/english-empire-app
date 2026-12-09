@@ -22,6 +22,8 @@ import {
 	getDoc,
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { CICLO_INICIAL, cicloDelDoc, cursosDelCiclo } from "@/lib/ciclos";
+import { leerCicloPorCurso } from "@/lib/services/ciclosServices";
 
 // ─── IMPORTAMOS EL SERVICIO DE CUOTAS ─────────────────────────────────────────
 import {
@@ -97,6 +99,26 @@ const getTomorrow = () => {
 	tomorrow.setDate(tomorrow.getDate() + 1);
 	return tomorrow.toISOString().split("T")[0];
 };
+
+interface DetallesCurso {
+	finMes: number;
+	inicioMes: number;
+	mesInicioCobro: number | null;
+	/** Ciclo lectivo del curso: las cuotas y el grupo familiar son de ese ciclo */
+	ciclo: number;
+}
+
+async function leerDetallesCurso(cursoId: string): Promise<DetallesCurso | null> {
+	const snap = await getDoc(doc(db, "Cursos", cursoId));
+	if (!snap.exists()) return null;
+	const data = snap.data();
+	return {
+		finMes: data.finMes ?? 12,
+		inicioMes: data.inicioMes ?? 3,
+		mesInicioCobro: data.mesInicioCobro ?? null,
+		ciclo: cicloDelDoc(data),
+	};
+}
 
 async function getCursoNombre(cursoId: string): Promise<string> {
 	try {
@@ -204,10 +226,8 @@ export default function EditInscriptionModal({
 	const [aplicarDescuentoMesActual, setAplicarDescuentoMesActual] =
 		useState(true);
 
-	// Variable de estado para guardar la información del curso desde Firebase (necesaria para `finMes`)
-	const [cursoDetails, setCursoDetails] = useState<{ finMes: number; inicioMes: number } | null>(
-		null,
-	);
+	// Información del curso desde Firebase (meses de cobro y ciclo)
+	const [cursoDetails, setCursoDetails] = useState<DetallesCurso | null>(null);
 
 	useEffect(() => {
 		if (inscriptionToEdit && isOpen) {
@@ -224,16 +244,8 @@ export default function EditInscriptionModal({
 			// Vamos a buscar los detalles del curso (como el `finMes`) a Firebase
 			const fetchCursoDetails = async () => {
 				try {
-					const snap = await getDoc(
-						doc(db, "Cursos", inscriptionToEdit.cursoId),
-					);
-					if (snap.exists()) {
-						const data = snap.data();
-						setCursoDetails({ 
-							finMes: data.finMes ?? 12,
-							inicioMes: data.inicioMes ?? 3
-						});
-					}
+					const detalles = await leerDetallesCurso(inscriptionToEdit.cursoId);
+					if (detalles) setCursoDetails(detalles);
 				} catch (e) {
 					console.error("Error fetching curso:", e);
 				}
@@ -242,9 +254,14 @@ export default function EditInscriptionModal({
 		}
 	}, [inscriptionToEdit, isOpen]);
 
+	/** Grupo familiar del ciclo del curso: miembros con algún curso de ese ciclo */
 	const detectarGrupoFamiliar = async (inscripcion: Inscription) => {
 		setIsCheckingGrupo(true);
 		try {
+			const cicloPorCurso = await leerCicloPorCurso();
+			const ciclo = cicloPorCurso.get(inscripcion.cursoId) ?? CICLO_INICIAL;
+			const cursoDelCiclo = (cursos: string[] | undefined) =>
+				cursosDelCiclo(cursos, cicloPorCurso, ciclo)[0];
 			const miembrosActivos: { nombre: string; cursoNombre: string }[] = [];
 			let tutorId = inscripcion.alumnoId;
 			const esMenor =
@@ -260,10 +277,11 @@ export default function EditInscriptionModal({
 				);
 				for (const h of hijosSnap.docs) {
 					const data = h.data();
-					if ((data.cursos ?? []).length > 0)
+					const curso = cursoDelCiclo(data.cursos);
+					if (curso)
 						miembrosActivos.push({
 							nombre: `${data.nombre} ${data.apellido}`,
-							cursoNombre: await getCursoNombre(data.cursos[0]),
+							cursoNombre: await getCursoNombre(curso),
 						});
 				}
 			} else {
@@ -272,11 +290,12 @@ export default function EditInscriptionModal({
 					tutorId = hijoSnap.data().tutorId ?? inscripcion.alumnoId;
 
 				const tutorSnap = await getDoc(doc(db, "Users", tutorId));
-				if (tutorSnap.exists() && (tutorSnap.data().cursos ?? []).length > 0) {
+				const cursoTutor = cursoDelCiclo(tutorSnap.data()?.cursos);
+				if (tutorSnap.exists() && cursoTutor) {
 					const td = tutorSnap.data();
 					miembrosActivos.push({
 						nombre: `${td.nombre} ${td.apellido}`,
-						cursoNombre: await getCursoNombre(td.cursos[0]),
+						cursoNombre: await getCursoNombre(cursoTutor),
 					});
 				}
 
@@ -286,10 +305,11 @@ export default function EditInscriptionModal({
 				for (const h of hermanosSnap.docs) {
 					if (h.id === inscripcion.alumnoId) continue;
 					const data = h.data();
-					if ((data.cursos ?? []).length > 0)
+					const curso = cursoDelCiclo(data.cursos);
+					if (curso)
 						miembrosActivos.push({
 							nombre: `${data.nombre} ${data.apellido}`,
-							cursoNombre: await getCursoNombre(data.cursos[0]),
+							cursoNombre: await getCursoNombre(curso),
 						});
 				}
 			}
@@ -385,13 +405,18 @@ export default function EditInscriptionModal({
 					etiquetas: inscriptionToEdit?.etiquetas,
 				};
 
+				// Meses de cobro y ciclo del curso (si todavía no se habían cargado, se leen ahora)
+				const detalles =
+					cursoDetails ?? (await leerDetallesCurso(inscriptionToEdit.cursoId));
 				const cursoSrv = {
 					id: inscriptionToEdit.cursoId,
 					nombre: inscriptionToEdit.cursoNombre,
 					cuota1a10: inscriptionToEdit.cuota1a10,
 					cuota11enAdelante: inscriptionToEdit.cuota11enAdelante,
-					finMes: cursoDetails?.finMes || 12, // Usamos el finMes recuperado
-					inicioMes: cursoDetails?.inicioMes || 3, // Añadido para el tipo CursoParaCuota
+					finMes: detalles?.finMes ?? 12,
+					inicioMes: detalles?.inicioMes ?? 3,
+					mesInicioCobro: detalles?.mesInicioCobro ?? null,
+					ciclo: detalles?.ciclo ?? CICLO_INICIAL,
 				};
 
 				// 1. Creamos la cuota
@@ -409,6 +434,7 @@ export default function EditInscriptionModal({
 						inscriptionToEdit.alumnoTipo,
 						grupoFamiliar.tutorId,
 						aplicarDescuentoMesActual,
+						cursoSrv.ciclo,
 					);
 				}
 

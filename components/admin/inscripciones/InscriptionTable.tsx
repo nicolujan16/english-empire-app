@@ -43,6 +43,8 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { cicloDelDoc } from "@/lib/ciclos";
+import { useCiclo } from "@/lib/useCiclo";
 
 import EditInscriptionModal, {
 	Inscription,
@@ -242,6 +244,8 @@ const InscriptionsTable = ({ showTitle = true }: InscriptionsTableProps) => {
 		useState<Inscription | null>(null);
 
 	const { adminData } = useAdminAuth();
+	// Solo las inscripciones del ciclo del espacio del panel
+	const ciclo = useCiclo();
 	const [inscriptionToDelete, setInscriptionToDelete] =
 		useState<InscriptionRow | null>(null);
 	const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -271,6 +275,7 @@ const InscriptionsTable = ({ showTitle = true }: InscriptionsTableProps) => {
 
 				snapshot.forEach((docSnap) => {
 					const item = docSnap.data();
+					if (cicloDelDoc(item) !== ciclo) return;
 
 					let fechaFormateada = "Sin fecha";
 					if (item.fecha) {
@@ -335,7 +340,7 @@ const InscriptionsTable = ({ showTitle = true }: InscriptionsTableProps) => {
 		);
 
 		return () => unsubscribe();
-	}, []);
+	}, [ciclo]);
 
 	const uniqueCourses = [
 		"Todos",

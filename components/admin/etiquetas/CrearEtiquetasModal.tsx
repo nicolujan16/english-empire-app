@@ -21,18 +21,10 @@ import {
 	getDoc,
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { idEtiquetaNueva } from "@/lib/etiquetas";
 import { Button } from "@/components/ui/button";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
-
-const slugify = (text: string): string =>
-	text
-		.toLowerCase()
-		.normalize("NFD")
-		.replace(/[\u0300-\u036f]/g, "") // elimina tildes
-		.replace(/[^a-z0-9\s-]/g, "") // solo letras, números, espacios y guiones
-		.trim()
-		.replace(/\s+/g, "-"); // espacios → guiones
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -53,6 +45,8 @@ interface EtiquetaModalProps {
 	onClose: () => void;
 	onSuccess: () => void;
 	etiquetaToEdit?: EtiquetaDescuento | null; // null/undefined = crear, valor = editar
+	/** Ciclo lectivo de las etiquetas nuevas (el del espacio del panel) */
+	ciclo: number;
 }
 
 // ─── Constantes ───────────────────────────────────────────────────────────────
@@ -108,6 +102,7 @@ export default function EtiquetaModal({
 	onClose,
 	onSuccess,
 	etiquetaToEdit,
+	ciclo,
 }: EtiquetaModalProps) {
 	const isEditing = !!etiquetaToEdit;
 
@@ -196,19 +191,24 @@ export default function EtiquetaModal({
 					payload,
 				);
 			} else {
-				const slug = slugify(form.nombre.trim());
-				const etiquetaRef = doc(db, "EtiquetasDescuento", slug);
+				// Las de otros ciclos llevan el año en el id ("hermanos-2027")
+				const etiquetaRef = doc(
+					db,
+					"EtiquetasDescuento",
+					idEtiquetaNueva(form.nombre, ciclo),
+				);
 
 				const existing = await getDoc(etiquetaRef);
 				if (existing.exists()) {
 					setErrorMsg(
-						"Ya existe una etiqueta con un nombre muy similar. Usá un nombre diferente.",
+						`Ya existe una etiqueta con un nombre muy similar en ${ciclo}. Usá un nombre diferente.`,
 					);
 					return;
 				}
 
 				await setDoc(etiquetaRef, {
 					...payload,
+					ciclo,
 					creadoEn: serverTimestamp(),
 				});
 			}

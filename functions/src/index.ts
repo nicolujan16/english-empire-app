@@ -7,6 +7,13 @@ admin.initializeApp();
 
 const db = admin.firestore();
 
+// ─── Ciclos lectivos ──────────────────────────────────────────────────────────
+// Copia de lib/ciclos.ts de la app (functions es otro paquete): los cursos y las
+// inscripciones sin el campo `ciclo` son del primer ciclo, 2026.
+const CICLO_INICIAL = 2026;
+const cicloDelDoc = (d: FirebaseFirestore.DocumentData | undefined): number =>
+	typeof d?.ciclo === "number" ? d.ciclo : CICLO_INICIAL;
+
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 
 interface Descuento {
@@ -62,7 +69,21 @@ async function generarCuotasMensuales(
 	let omitidas = 0;
 	let errores = 0;
 
-	// ── FASE 1: Recolectar todos los alumnos con cursos activos ──────────────
+	// ── FASE 0: Cursos del ciclo del mes a generar ───────────────────────────
+	// Las cuotas de un mes son de los cursos del ciclo de ese año (anio == ciclo): así
+	// una cuota de marzo 2027 nunca le llega a un alumno de un curso 2026, ni al revés.
+	// Los arrays `cursos` de los alumnos mezclan cursos de todos los ciclos.
+
+	const cursosCache = new Map<string, FirebaseFirestore.DocumentData>();
+	const cursosSnap = await db.collection("Cursos").get();
+	for (const cursoDoc of cursosSnap.docs) cursosCache.set(cursoDoc.id, cursoDoc.data());
+
+	const esCursoDelCiclo = (cursoId: string) => {
+		const curso = cursosCache.get(cursoId);
+		return !!curso && curso.active === true && cicloDelDoc(curso) === anioSiguiente;
+	};
+
+	// ── FASE 1: Recolectar los alumnos con cursos activos del ciclo ──────────
 	// También leemos "etiquetas" de cada doc.
 
 	const alumnosConCursos: AlumnoConCursos[] = [];
@@ -70,7 +91,7 @@ async function generarCuotasMensuales(
 	const usersSnap = await db.collection("Users").get();
 	for (const userDoc of usersSnap.docs) {
 		const data = userDoc.data();
-		const cursoIds: string[] = data.cursos ?? [];
+		const cursoIds: string[] = (data.cursos ?? []).filter(esCursoDelCiclo);
 		if (cursoIds.length === 0) continue;
 
 		alumnosConCursos.push({
@@ -87,7 +108,7 @@ async function generarCuotasMensuales(
 	const hijosSnap = await db.collection("Hijos").get();
 	for (const hijoDoc of hijosSnap.docs) {
 		const data = hijoDoc.data();
-		const cursoIds: string[] = data.cursos ?? [];
+		const cursoIds: string[] = (data.cursos ?? []).filter(esCursoDelCiclo);
 		if (cursoIds.length === 0) continue;
 
 		alumnosConCursos.push({
@@ -102,13 +123,18 @@ async function generarCuotasMensuales(
 	}
 
 	if (alumnosConCursos.length === 0) {
-		logger.info("ℹ️ No hay alumnos con cursos activos. Nada que hacer.");
+		logger.info(
+			`ℹ️ No hay alumnos con cursos activos del ciclo ${anioSiguiente}. Nada que hacer.`,
+		);
 		return { creadas: 0, omitidas: 0, errores: 0 };
 	}
 
-	logger.info(`👥 Alumnos con cursos activos: ${alumnosConCursos.length}`);
+	logger.info(
+		`👥 Alumnos con cursos activos del ciclo ${anioSiguiente}: ${alumnosConCursos.length}`,
+	);
 
 	// ── FASE 2: Detectar grupos familiares ────────────────────────────────────
+	// Por ciclo: cuenta los miembros con algún curso activo del ciclo (FASE 1)
 
 	const miembrosPorTutor = new Map<string, number>();
 	for (const alumno of alumnosConCursos) {
@@ -148,6 +174,8 @@ async function generarCuotasMensuales(
 
 	for (const etDoc of etiquetasSnap.docs) {
 		const data = etDoc.data();
+		// Las etiquetas también son por ciclo: solo las del ciclo del mes a generar
+		if (cicloDelDoc(data) !== anioSiguiente) continue;
 		const descuentoCuota: number = data.descuentoCuota ?? 0;
 		// Solo nos interesan etiquetas que tengan descuento en cuota
 		if (descuentoCuota > 0) {
@@ -164,7 +192,6 @@ async function generarCuotasMensuales(
 
 	// ── FASE 3: Armar cuotas a crear ──────────────────────────────────────────
 
-	const cursosCache = new Map<string, FirebaseFirestore.DocumentData>();
 	const cuotasACrear: CuotaACrear[] = [];
 
 	for (const alumno of alumnosConCursos) {
@@ -207,25 +234,8 @@ async function generarCuotasMensuales(
 					continue;
 				}
 
-				// Caché de cursos
-				let cursoData: FirebaseFirestore.DocumentData;
-				if (cursosCache.has(cursoId)) {
-					cursoData = cursosCache.get(cursoId)!;
-				} else {
-					const cursoSnap = await db.collection("Cursos").doc(cursoId).get();
-					if (!cursoSnap.exists) {
-						logger.warn(`⚠️ Curso ${cursoId} no encontrado. Omitida.`);
-						omitidas++;
-						continue;
-					}
-					cursoData = cursoSnap.data()!;
-					cursosCache.set(cursoId, cursoData);
-				}
-
-				if (!cursoData.active) {
-					omitidas++;
-					continue;
-				}
+				// Ya está en la caché: FASE 1 solo deja cursos activos del ciclo
+				const cursoData = cursosCache.get(cursoId)!;
 
 				const finMes: number = cursoData.finMes ?? 12;
 				const mesInicioCobro: number =

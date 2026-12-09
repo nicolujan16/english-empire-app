@@ -33,6 +33,8 @@ import joinusBannerMobile from "@/assets/sliders/banner-joinus-mobile.webp";
 // Icons
 import utnIcon from "@/assets/icons/icon-utn.png";
 import Image from "next/image";
+import { CICLO_INICIAL } from "@/lib/ciclos";
+import { leerInscripcionWeb } from "@/lib/services/ciclosServices";
 
 function PaymentResultModal() {
 	const searchParams = useSearchParams();
@@ -82,6 +84,13 @@ export default function HomePage() {
 
 	// IMPORTANTE: Inicializamos en un valor seguro (false) para que el Servidor no llore.
 	const [isScreenSmall, setIsScreenSmall] = useState(false);
+	// El último ciclo con la inscripción web abierta (Admin → Cursos)
+	const [cicloInscripcion, setCicloInscripcion] = useState(CICLO_INICIAL);
+	useEffect(() => {
+		leerInscripcionWeb().then(({ abiertos }) => {
+			if (abiertos.length > 0) setCicloInscripcion(abiertos[abiertos.length - 1]);
+		});
+	}, []);
 
 	useEffect(() => {
 		const handleResize = () => {
@@ -103,7 +112,7 @@ export default function HomePage() {
 			{/* SLIDER PRINCIPAL */}
 			<Slider
 				images={!isScreenSmall ? imagesDesktop : imagesMobile}
-				text="Inscripción 2026"
+				text={`Inscripción ${cicloInscripcion}`}
 				link="/cursos"
 				imgAlt="Aprende inglés con los cursos personalizados de English Empire"
 			/>

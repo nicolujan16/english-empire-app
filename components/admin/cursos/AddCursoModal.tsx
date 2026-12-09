@@ -18,6 +18,7 @@ import cursoDefaultIMG from "@/assets/cursoDetails/cursoDefaultImg.jpg";
 
 import {
 	doc,
+	getDoc,
 	updateDoc,
 	setDoc,
 	query,
@@ -28,6 +29,7 @@ import {
 } from "firebase/firestore";
 import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { db, storage } from "@/lib/firebaseConfig";
+import { idCursoNuevo } from "@/lib/ciclos";
 
 // --- TIPAMOS LA INTERFAZ CON EL ESQUEMA ESTRICTO ---
 export interface AdminCourse {
@@ -49,6 +51,8 @@ export interface AdminCourse {
 	mesInicioCobro: number;
 
 	active: boolean;
+	/** Ciclo lectivo (lib/ciclos.ts) */
+	ciclo?: number;
 	inicioMes?: number;
 	finMes?: number;
 	inicio?: string;
@@ -69,6 +73,8 @@ interface AddCursoModalProps {
 	isOpen: boolean;
 	onClose: () => void;
 	courseToEdit: AdminCourse | null;
+	/** Ciclo del espacio del panel: los cursos nuevos se crean en este ciclo */
+	ciclo: number;
 }
 
 const MESES = [
@@ -106,6 +112,7 @@ export default function AddCursoModal({
 	isOpen,
 	onClose,
 	courseToEdit,
+	ciclo,
 }: AddCursoModalProps) {
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -281,6 +288,31 @@ export default function AddCursoModal({
 		e.preventDefault();
 		setIsSubmitting(true);
 
+		// Curso nuevo: el id sale del nombre (con el año si no es del ciclo inicial).
+		// Antes, si ya había uno con ese id, lo pisaba sin avisar.
+		const idNuevo = courseToEdit ? null : idCursoNuevo(formData.nombre, ciclo);
+		if (idNuevo !== null) {
+			if (!idNuevo || idNuevo.startsWith("_")) {
+				alert("El nombre del curso tiene que tener letras o números.");
+				setIsSubmitting(false);
+				return;
+			}
+			try {
+				if ((await getDoc(doc(db, "Cursos", idNuevo))).exists()) {
+					alert(
+						`Ya existe un curso llamado "${formData.nombre}" en el ciclo ${ciclo}. Usá otro nombre o editá el existente.`,
+					);
+					setIsSubmitting(false);
+					return;
+				}
+			} catch (error) {
+				console.error(error);
+				alert("No se pudo verificar el nombre del curso. Probá de nuevo.");
+				setIsSubmitting(false);
+				return;
+			}
+		}
+
 		try {
 			let finalImageUrl: string | undefined = undefined;
 
@@ -399,16 +431,8 @@ export default function AddCursoModal({
 				await updateDoc(courseRef, courseData);
 			} else {
 				courseData.imgURL = finalImageUrl || cursoDefaultIMG.src;
-				const customId = formData.nombre
-					.normalize("NFD")
-					.replace(/[\u0300-\u036f]/g, "")
-					.replace(/[^a-zA-Z0-9]/g, "");
-
-				await updateDoc(doc(db, "Cursos", customId), courseData).catch(
-					async () => {
-						await setDoc(doc(db, "Cursos", customId), courseData);
-					},
-				);
+				courseData.ciclo = ciclo;
+				await setDoc(doc(db, "Cursos", idNuevo!), courseData);
 			}
 
 			onClose();
@@ -502,7 +526,7 @@ export default function AddCursoModal({
 						>
 							<div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-gray-50/50">
 								<h2 className="text-xl font-bold text-[#252d62]">
-									{courseToEdit ? "Editar Curso" : "Nuevo Curso"}
+									{courseToEdit ? "Editar Curso" : `Nuevo Curso · ${ciclo}`}
 								</h2>
 								<button
 									onClick={!isSubmitting ? onClose : undefined}

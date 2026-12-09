@@ -144,6 +144,21 @@ service cloud.firestore {
     }
 
 
+    // ═══════════════════════════════════════════════════════════
+    // CICLOS LECTIVOS
+    // Ciclos/{anio} ("2026", "2027"…): estado del ciclo y si la inscripción
+    // por la web está abierta. Lectura pública (la web tiene que saber qué
+    // ciclo se inscribe). Solo el director los crea o cambia. Ver lib/ciclos.ts.
+    // ═══════════════════════════════════════════════════════════
+    match /Ciclos/{cicloId} {
+      allow read: if true;
+      allow create, update: if isDirector()
+        && request.resource.data.anio is int
+        && string(request.resource.data.anio) == cicloId;
+      allow delete: if false;
+    }
+
+
    // ═══════════════════════════════════════════════════════════
     // INSCRIPCIONES
     // Admins gestionan. El alumno puede ver las suyas o las de sus hijos.
@@ -539,6 +554,20 @@ service cloud.firestore {
     // Recibo completo: el cálculo (porcentajes, monto fijo, clases) y la edición a mano.
     // Solo el director: el porcentaje de cada profesora no lo ve ella.
     match /RecibosPersonal/{reciboId} {
+      allow read, create, update: if isDirector();
+      allow delete: if false;
+    }
+
+    // Clases particulares que carga el director desde el calendario: tienen el monto
+    // que cobra quien la dio (se suma a su recibo). Solo director. No se borran: se anulan.
+    match /ClasesParticulares/{claseId} {
+      allow read, create, update: if isDirector();
+      allow delete: if false;
+    }
+
+    // Recibos cargados a mano para otras personas (community manager, limpieza...).
+    // Comparten la numeración; su imagen va a RecibosPersonalImagenes. Solo director.
+    match /RecibosManuales/{reciboId} {
       allow read, create, update: if isDirector();
       allow delete: if false;
     }

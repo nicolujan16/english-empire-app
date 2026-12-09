@@ -27,6 +27,8 @@ export interface DatosDelMesListos {
 	cargando: boolean;
 	error: string | null;
 	errorPendientes: string | null;
+	/** false si el director todavía no generó los feriados del año del mes */
+	feriadosHabilitados: boolean;
 }
 
 /**
@@ -44,10 +46,7 @@ export function useDatosDelMes(
 	const [errorMes, setErrorMes] = useState<ErrorDelMes | null>(null);
 	const [errorPendientes, setErrorPendientes] = useState<ErrorDelMes | null>(null);
 
-	// Los cursos del instituto no guardan año: la vigencia se arma con el del mes que se mira
-	const anio = Number(periodo.slice(0, 4));
-
-	// Personal y cursos: no dependen del mes (los cursos, solo del año)
+	// Personal y cursos: no dependen del mes (la vigencia de cada curso sale de su ciclo)
 	useEffect(() => {
 		const onError = (e: Error) => setErrorBase(mensajeDeError(e));
 		return repositorioFirestore.suscribirPersonal(setPersonal, onError, {
@@ -59,9 +58,8 @@ export function useDatosDelMes(
 		const onError = (e: Error) => setErrorBase(mensajeDeError(e));
 		return repositorioFirestore.suscribirCursos(setCursos, onError, {
 			conLiquidacion: esDirector,
-			anio,
 		});
-	}, [esDirector, anio]);
+	}, [esDirector]);
 
 	useEffect(
 		() =>
@@ -88,7 +86,9 @@ export function useDatosDelMes(
 						jornadas: mesActual.jornadas,
 						dictadas: mesActual.dictadas,
 						diasEspeciales: mesActual.diasEspeciales,
+						feriadosHabilitados: mesActual.feriadosHabilitados,
 						fichadas: mesActual.fichadas,
+						particulares: mesActual.particulares,
 						fechaInicio,
 					})
 				: null,
@@ -127,6 +127,8 @@ export function useDatosDelMes(
 		error,
 		errorPendientes:
 			errorPendientes?.periodo === periodo ? errorPendientes.mensaje : null,
+		// Mientras carga se da por habilitado: el aviso aparece solo si de verdad falta
+		feriadosHabilitados: mesActual?.feriadosHabilitados ?? true,
 	};
 }
 

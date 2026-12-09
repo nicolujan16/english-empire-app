@@ -36,6 +36,7 @@ import { motion } from "framer-motion";
 import logo from "@/assets/logo-empire.png";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { Button } from "../ui/button";
+import { CICLOS, cicloDeRuta, rutaEnCiclo, rutaSinCiclo } from "@/lib/ciclos";
 
 interface SidebarProps {
 	isOpen: boolean;
@@ -130,6 +131,10 @@ const Sidebar = ({ isOpen, setIsOpen }: SidebarProps) => {
 		},
 	];
 
+	// Ciclo del espacio actual (sale de la URL) y la sección sin el prefijo del ciclo:
+	// el selector lleva a la misma sección del otro ciclo
+	const cicloActual = cicloDeRuta(pathname);
+	const seccion = rutaSinCiclo(pathname);
 	const isAdmin = adminData?.rol === "admin";
 	const esSecretario = adminData?.rol === "secretario";
 	const itemsVisibles = menuItems.filter(
@@ -174,12 +179,44 @@ const Sidebar = ({ isOpen, setIsOpen }: SidebarProps) => {
 			</div>
 
 			<nav className="pt-16 sm:pt-3 flex-1 py-4 px-3 overflow-y-auto min-h-0 sidebar-scroll">
+				{/* Ciclo lectivo: cada uno es un espacio del panel con su ruta (lib/ciclos.ts) */}
+				<div className="mb-3">
+					<p className="px-1 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/50">
+						Ciclo lectivo
+					</p>
+					<div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-white/5 border border-white/10">
+						{CICLOS.map((ciclo) => {
+							const activo = cicloActual === ciclo;
+							// Las secretarias no ven el Resumen ("/admin"): entran por Inscripciones
+							const destino =
+								seccion === "/admin" && !isAdmin ? "/admin/inscripciones" : seccion;
+							const href = rutaEnCiclo(destino, ciclo);
+							return (
+								<Link
+									key={ciclo}
+									href={href}
+									onClick={() => setIsOpen(false)}
+									aria-current={activo ? "page" : undefined}
+									className={`text-center text-sm font-bold py-1.5 rounded-md transition-colors ${
+										activo
+											? "bg-white text-[#252d62] shadow-sm"
+											: "text-white/70 hover:bg-white/10 hover:text-white"
+									}`}
+								>
+									{ciclo}
+								</Link>
+							);
+						})}
+					</div>
+				</div>
+
 				<ul className="space-y-1.5 mb-2">
 					{itemsVisibles.map((item, index) => {
 						const Icon = item.icon;
+						const href = rutaEnCiclo(item.path, cicloActual);
 						const isActive =
-							pathname === item.path ||
-							(item.path !== "/admin" && pathname.startsWith(`${item.path}/`));
+							seccion === item.path ||
+							(item.path !== "/admin" && seccion.startsWith(`${item.path}/`));
 
 						return (
 							<motion.li
@@ -189,7 +226,7 @@ const Sidebar = ({ isOpen, setIsOpen }: SidebarProps) => {
 								transition={{ duration: 0.3, delay: index * 0.05 }}
 							>
 								<Link
-									href={item.path}
+									href={href}
 									onClick={() => setIsOpen(false)}
 									className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-all duration-200 group ${
 										isActive
@@ -218,10 +255,10 @@ const Sidebar = ({ isOpen, setIsOpen }: SidebarProps) => {
 								transition={{ duration: 0.3, delay: 0.4 }}
 							>
 								<Link
-									href="/admin/configuracion"
+									href={rutaEnCiclo("/admin/configuracion", cicloActual)}
 									onClick={() => setIsOpen(false)}
 									className={`flex items-center gap-3 px-4 py-3 rounded-lg transition-all duration-200 group ${
-										pathname === "/admin/configuracion"
+										seccion === "/admin/configuracion"
 											? "bg-white/15 text-white shadow-sm"
 											: "text-white/80 hover:bg-white/10 hover:text-white"
 									}`}

@@ -21,6 +21,7 @@ import {
 	getDocs,
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { cicloDelDoc, nombreConCiclo } from "@/lib/ciclos";
 
 interface StudentDetailsModalProps {
 	student: StudentDetails | null;
@@ -35,8 +36,8 @@ interface FetchedCourse {
 
 type CuotaEstadoBadge =
 	| { tipo: "al-dia" }
-	| { tipo: "pendiente"; mes: number }
-	| { tipo: "atraso"; desdeMes: number };
+	| { tipo: "pendiente"; mes: number; anio: number }
+	| { tipo: "atraso"; desdeMes: number; anio: number };
 
 interface CuotaDoc {
 	estado: string;
@@ -58,21 +59,30 @@ const MESES = [
 	"Diciembre",
 ];
 
-function calcularEstadoCuota(cuotas: CuotaDoc[]): CuotaEstadoBadge {
+/** Las cuotas son de un solo año (el del ciclo del curso): se comparan año y mes con hoy */
+function calcularEstadoCuota(cuotas: CuotaDoc[], anio: number): CuotaEstadoBadge {
 	const mesActual = new Date().getMonth() + 1;
+	const anioActual = new Date().getFullYear();
 	const pendientes = cuotas.filter((c) => c.estado === "Pendiente");
 
-	const atrasadas = pendientes.filter((c) => c.mes < mesActual);
+	const atrasadas = pendientes.filter(
+		(c) => anio < anioActual || (anio === anioActual && c.mes < mesActual),
+	);
 	if (atrasadas.length > 0) {
 		const mesMasAntiguo = Math.min(...atrasadas.map((c) => c.mes));
-		return { tipo: "atraso", desdeMes: mesMasAntiguo };
+		return { tipo: "atraso", desdeMes: mesMasAntiguo, anio };
 	}
 
-	const pendienteActual = pendientes.find((c) => c.mes === mesActual);
-	if (pendienteActual) return { tipo: "pendiente", mes: mesActual };
+	const pendienteActual =
+		anio === anioActual && pendientes.find((c) => c.mes === mesActual);
+	if (pendienteActual) return { tipo: "pendiente", mes: mesActual, anio };
 
 	return { tipo: "al-dia" };
 }
+
+/** "Marzo", o "Marzo 2026" si no es del año actual */
+const nombreMes = (mes: number, anio: number) =>
+	anio === new Date().getFullYear() ? MESES[mes - 1] : `${MESES[mes - 1]} ${anio}`;
 
 function CuotaBadge({ estado }: { estado: CuotaEstadoBadge }) {
 	if (estado.tipo === "al-dia") {
@@ -85,13 +95,13 @@ function CuotaBadge({ estado }: { estado: CuotaEstadoBadge }) {
 	if (estado.tipo === "pendiente") {
 		return (
 			<span className="py-1 px-3 rounded-full text-sm font-bold bg-yellow-100 text-yellow-800">
-				Pendiente {MESES[estado.mes - 1]}
+				Pendiente {nombreMes(estado.mes, estado.anio)}
 			</span>
 		);
 	}
 	return (
 		<span className="py-1 px-3 rounded-full text-sm font-bold bg-red-100 text-red-800">
-			Atraso desde {MESES[estado.desdeMes - 1]}
+			Atraso desde {nombreMes(estado.desdeMes, estado.anio)}
 		</span>
 	);
 }
@@ -140,32 +150,37 @@ export default function StudentDetailsModal({
 
 			setIsLoadingCourse(true);
 			try {
-				const cursoId = student.cursos[0] as string;
-
-				// Fetch curso y cuotas en paralelo
-				const [courseSnap, cuotasSnap] = await Promise.all([
-					getDoc(doc(db, "Cursos", cursoId)),
-					getDocs(
-						query(
-							collection(db, "Cuotas"),
-							where("alumnoId", "==", String(student.id)),
-							where("cursoId", "==", cursoId),
-							where("anio", "==", new Date().getFullYear()),
-						),
-					),
-				]);
-
-				if (courseSnap.exists()) {
-					setEnrolledCourse({
-						id: courseSnap.id,
-						nombre: courseSnap.data().nombre || "Curso sin nombre",
-					});
-				} else {
+				// Puede tener un curso en cada ciclo lectivo: se muestra el del ciclo más nuevo
+				const courseSnaps = await Promise.all(
+					student.cursos.map((id) => getDoc(doc(db, "Cursos", String(id)))),
+				);
+				const existentes = courseSnaps.filter((s) => s.exists());
+				if (existentes.length === 0) {
 					setEnrolledCourse(null);
+					setCuotaEstado(null);
+					return;
 				}
+				const courseSnap = existentes.reduce((a, b) =>
+					cicloDelDoc(b.data()) > cicloDelDoc(a.data()) ? b : a,
+				);
+				const ciclo = cicloDelDoc(courseSnap.data());
+				const nombre = courseSnap.data()?.nombre || "Curso sin nombre";
+				setEnrolledCourse({
+					id: courseSnap.id,
+					nombre: existentes.length > 1 ? nombreConCiclo(nombre, ciclo) : nombre,
+				});
 
+				// Las cuotas del curso son las del año de su ciclo
+				const cuotasSnap = await getDocs(
+					query(
+						collection(db, "Cuotas"),
+						where("alumnoId", "==", String(student.id)),
+						where("cursoId", "==", courseSnap.id),
+						where("anio", "==", ciclo),
+					),
+				);
 				const cuotas = cuotasSnap.docs.map((d) => d.data() as CuotaDoc);
-				setCuotaEstado(calcularEstadoCuota(cuotas));
+				setCuotaEstado(calcularEstadoCuota(cuotas, ciclo));
 			} catch (error) {
 				console.error("Error al obtener datos del alumno:", error);
 			} finally {

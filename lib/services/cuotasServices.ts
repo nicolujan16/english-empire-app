@@ -10,7 +10,15 @@ import {
 	getDoc,
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
-import { type Descuento } from "@/lib/cuotas";
+import {
+	type Descuento,
+	type MesCuota,
+	mesesCuotasIniciales,
+	mesesCuotasRetroactivas,
+} from "@/lib/cuotas";
+import { cursosDelCiclo } from "@/lib/ciclos";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
+import { leerCicloPorCurso } from "@/lib/services/ciclosServices";
 
 // --- Interfaces Auxiliares ---
 export interface CursoParaCuota {
@@ -20,6 +28,10 @@ export interface CursoParaCuota {
 	cuota11enAdelante: number;
 	inicioMes: number;
 	finMes: number;
+	/** Primer mes con cuota (si falta: inicioMes, como el cron) */
+	mesInicioCobro?: number | null;
+	/** Ciclo lectivo del curso: solo se cobran los meses de ese año */
+	ciclo: number;
 }
 
 export interface AlumnoParaCuota {
@@ -47,9 +59,11 @@ export const calcularMontoPrimerMes = (
 
 // ─── Helper: Resolver descuentos por etiquetas (reutilizable) ─────────
 
+/** Solo cuentan las etiquetas del ciclo del curso (lib/etiquetas.ts) */
 const resolverDescuentosEtiquetas = async (
 	alumno: AlumnoParaCuota,
 	descuentosBase: Descuento[],
+	ciclo: number,
 ): Promise<Descuento[]> => {
 	const descuentosFinales = [...descuentosBase];
 
@@ -72,6 +86,9 @@ const resolverDescuentosEtiquetas = async (
 			snapsEtiquetas.forEach((snapE: any) => {
 				if (snapE && snapE.exists()) {
 					const dataE = snapE.data();
+					// Solo las etiquetas activas del ciclo del curso
+					if (dataE.activa !== true) return;
+					if (!esEtiquetaDelCiclo(dataE, ciclo)) return;
 					const descCuota = Number(dataE.descuentoCuota) || 0;
 
 					if (descCuota > maxDescCuota) {
@@ -117,6 +134,10 @@ export const crearPrimeraCuota = async (
 
 	const hoy = new Date();
 	const montoPrimerMes = calcularMontoPrimerMes(hoy, curso.cuota1a10);
+	// Meses que el curso cobra (los de su ciclo): una inscripción anticipada no genera
+	// ninguna, las genera el cron cuando arranca el cobro
+	const meses = mesesCuotasIniciales(curso, hoy, incluirPrimerMes);
+	if (meses.length === 0) return;
 
 	const alumnoTipoNormalizado =
 		alumno.tipo.toLowerCase() === "titular" ||
@@ -125,7 +146,11 @@ export const crearPrimeraCuota = async (
 			: "menor";
 
 	// 🚀 LÓGICA DE ETIQUETAS: Buscar descuento para CUOTAS (usa helper reutilizable)
-	const descuentosFinales = await resolverDescuentosEtiquetas(alumno, descuentosBase);
+	const descuentosFinales = await resolverDescuentosEtiquetas(
+		alumno,
+		descuentosBase,
+		curso.ciclo,
+	);
 
 	const datosComunesAlumno = {
 		inscripcionId,
@@ -144,45 +169,37 @@ export const crearPrimeraCuota = async (
 		descuentos: descuentosFinales,
 	};
 
-	// Cuota Mes Actual (solo si el admin eligió generarla)
-	if (incluirPrimerMes) {
+	// Cuota del mes actual (si el admin eligió generarla) y, desde el día 20, la del siguiente
+	await crearCuotasSiFaltan(inscripcionId, datosComunesAlumno, meses, () => montoPrimerMes);
+};
+
+/** Crea las cuotas de esos meses que la inscripción todavía no tiene */
+const crearCuotasSiFaltan = async (
+	inscripcionId: string,
+	datosComunesAlumno: Record<string, unknown>,
+	meses: MesCuota[],
+	montoPrimerMes: (m: MesCuota) => number,
+) => {
+	const cuotasRef = collection(db, "Cuotas");
+	for (const m of meses) {
+		const existente = await getDocs(
+			query(
+				cuotasRef,
+				where("inscripcionId", "==", inscripcionId),
+				where("mes", "==", m.mes),
+				where("anio", "==", m.anio),
+			),
+		);
+		if (!existente.empty) continue;
 		await addDoc(cuotasRef, {
 			...datosComunesAlumno,
-			mes: hoy.getMonth() + 1,
-			anio: hoy.getFullYear(),
-			esPrimerMes: true,
-			montoPrimerMes,
+			mes: m.mes,
+			anio: m.anio,
+			esPrimerMes: m.esPrimerMes,
+			montoPrimerMes: m.esPrimerMes ? montoPrimerMes(m) : null,
 			creadoEn: serverTimestamp(),
 			actualizadoEn: serverTimestamp(),
 		});
-	}
-
-	// Cuota Mes Siguiente (Si pasó el día 20)
-	if (hoy.getDate() >= 20) {
-		const fechaSiguiente = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 1);
-		const mesSiguiente = fechaSiguiente.getMonth() + 1;
-		const anioSiguiente = fechaSiguiente.getFullYear();
-
-		const qSiguiente = query(
-			cuotasRef,
-			where("inscripcionId", "==", inscripcionId),
-			where("mes", "==", mesSiguiente),
-			where("anio", "==", anioSiguiente),
-		);
-		const snapSiguiente = await getDocs(qSiguiente);
-		if (!snapSiguiente.empty) return;
-
-		if (mesSiguiente <= curso.finMes) {
-			await addDoc(cuotasRef, {
-				...datosComunesAlumno,
-				mes: mesSiguiente,
-				anio: anioSiguiente,
-				esPrimerMes: false,
-				montoPrimerMes: null,
-				creadoEn: serverTimestamp(),
-				actualizadoEn: serverTimestamp(),
-			});
-		}
 	}
 };
 
@@ -196,7 +213,6 @@ export const crearCuotasRetroactivas = async (
 	fechaInscripcion: Date,
 	incluirPrimerMes: boolean = true,
 ) => {
-	const cuotasRef = collection(db, "Cuotas");
 	const hoy = new Date();
 
 	const alumnoTipoNormalizado =
@@ -206,7 +222,11 @@ export const crearCuotasRetroactivas = async (
 			: "menor";
 
 	// Resolver descuentos por etiquetas
-	const descuentosFinales = await resolverDescuentosEtiquetas(alumno, descuentosBase);
+	const descuentosFinales = await resolverDescuentosEtiquetas(
+		alumno,
+		descuentosBase,
+		curso.ciclo,
+	);
 
 	const datosComunesAlumno = {
 		inscripcionId,
@@ -225,97 +245,37 @@ export const crearCuotasRetroactivas = async (
 		descuentos: descuentosFinales,
 	};
 
-	// Iterar desde el mes de inscripción hasta el mes actual (inclusive)
-	// Respetando el mes de inicio del curso
-	const mesInicio = Math.max(fechaInscripcion.getMonth() + 1, curso.inicioMes || 1);
-	const cursor = new Date(fechaInscripcion.getFullYear(), mesInicio - 1, 1);
-	const mesActualDate = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
+	// Desde el mes de inscripción hasta el actual, solo los meses que el curso cobra en su
+	// ciclo (y desde el día 20, también el siguiente)
+	const meses = mesesCuotasRetroactivas(curso, fechaInscripcion, hoy, incluirPrimerMes);
 
-	if (cursor.getFullYear() < 2026) return;
+	// El primer mes es proporcional solo si es el mismo mes de la inscripción; si el curso
+	// arrancó después, se cobra completo
+	const montoPrimerMes = (m: MesCuota) =>
+		m.anio === fechaInscripcion.getFullYear() && m.mes === fechaInscripcion.getMonth() + 1
+			? calcularMontoPrimerMes(fechaInscripcion, curso.cuota1a10)
+			: curso.cuota1a10;
 
-	let esElPrimerMes = true;
-
-	while (cursor <= mesActualDate) {
-		const mes = cursor.getMonth() + 1;
-		const anio = cursor.getFullYear();
-
-		// Respetar el fin de ciclo lectivo del curso
-		if (mes > curso.finMes && anio >= hoy.getFullYear()) break;
-
-		// Si el admin optó por NO generar la cuota del primer mes, la saltamos
-		if (esElPrimerMes && !incluirPrimerMes) {
-			esElPrimerMes = false;
-			cursor.setMonth(cursor.getMonth() + 1);
-			continue;
-		}
-
-		// Verificar duplicados para este mes
-		const qExistente = query(
-			cuotasRef,
-			where("inscripcionId", "==", inscripcionId),
-			where("mes", "==", mes),
-			where("anio", "==", anio),
-		);
-		const snap = await getDocs(qExistente);
-
-		if (snap.empty) {
-			const montoPrimerMes = esElPrimerMes
-				? calcularMontoPrimerMes(fechaInscripcion, curso.cuota1a10)
-				: null;
-
-			await addDoc(cuotasRef, {
-				...datosComunesAlumno,
-				mes,
-				anio,
-				esPrimerMes: esElPrimerMes,
-				montoPrimerMes,
-				creadoEn: serverTimestamp(),
-				actualizadoEn: serverTimestamp(),
-			});
-		}
-
-		esElPrimerMes = false;
-		cursor.setMonth(cursor.getMonth() + 1);
-	}
-
-	// Cuota del mes siguiente si hoy es día >= 20
-	if (hoy.getDate() >= 20) {
-		const fechaSiguiente = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 1);
-		const mesSiguiente = fechaSiguiente.getMonth() + 1;
-		const anioSiguiente = fechaSiguiente.getFullYear();
-
-		if (mesSiguiente <= curso.finMes || anioSiguiente > hoy.getFullYear()) {
-			const qSiguiente = query(
-				cuotasRef,
-				where("inscripcionId", "==", inscripcionId),
-				where("mes", "==", mesSiguiente),
-				where("anio", "==", anioSiguiente),
-			);
-			const snapSiguiente = await getDocs(qSiguiente);
-
-			if (snapSiguiente.empty) {
-				await addDoc(cuotasRef, {
-					...datosComunesAlumno,
-					mes: mesSiguiente,
-					anio: anioSiguiente,
-					esPrimerMes: false,
-					montoPrimerMes: null,
-					creadoEn: serverTimestamp(),
-					actualizadoEn: serverTimestamp(),
-				});
-			}
-		}
-	}
+	await crearCuotasSiFaltan(inscripcionId, datosComunesAlumno, meses, montoPrimerMes);
 };
 
 // ─── 2. Aplicar Descuento al Grupo Familiar ───────────────────────────
 
+/**
+ * El grupo familiar es por ciclo lectivo: cuenta a los miembros con algún curso del ciclo
+ * y solo toca las cuotas de cursos de ese ciclo.
+ */
 export const aplicarDescuentoAlGrupo = async (
 	alumnoId: string,
 	alumnoTipo: "adulto" | "menor" | string,
 	tutorIdDelGrupo: string,
 	aplicarMesActual: boolean = true,
+	ciclo: number,
 ) => {
+	const cicloPorCurso = await leerCicloPorCurso();
+	const tieneCursoDelCiclo = (cursos: string[] | undefined) =>
+		cursosDelCiclo(cursos ?? [], cicloPorCurso, ciclo).length > 0;
+
 	const hoy = new Date();
 	const mesActual = hoy.getMonth() + 1;
 	const anioActual = hoy.getFullYear();
@@ -337,19 +297,19 @@ export const aplicarDescuentoAlGrupo = async (
 			query(collection(db, "Hijos"), where("tutorId", "==", alumnoId)),
 		);
 		for (const h of snap.docs) {
-			if ((h.data().cursos ?? []).length > 0) alumnoIdsGrupo.push(h.id);
+			if (tieneCursoDelCiclo(h.data().cursos)) alumnoIdsGrupo.push(h.id);
 		}
 	} else {
 		// Menor: buscar al titular + hermanos
 		const tutorSnap = await getDoc(doc(db, "Users", tutorIdDelGrupo));
-		if (tutorSnap.exists() && (tutorSnap.data().cursos ?? []).length > 0) {
+		if (tutorSnap.exists() && tieneCursoDelCiclo(tutorSnap.data().cursos)) {
 			alumnoIdsGrupo.push(tutorIdDelGrupo);
 		}
 		const hSnap = await getDocs(
 			query(collection(db, "Hijos"), where("tutorId", "==", tutorIdDelGrupo)),
 		);
 		for (const h of hSnap.docs) {
-			if (h.id !== alumnoId && (h.data().cursos ?? []).length > 0) {
+			if (h.id !== alumnoId && tieneCursoDelCiclo(h.data().cursos)) {
 				alumnoIdsGrupo.push(h.id);
 			}
 		}
@@ -369,6 +329,8 @@ export const aplicarDescuentoAlGrupo = async (
 			);
 
 			for (const cuotaDoc of cuotasSnap.docs) {
+				// Solo las cuotas de cursos de este ciclo
+				if (cicloPorCurso.get(cuotaDoc.data().cursoId) !== ciclo) continue;
 				const descActuales: Descuento[] = cuotaDoc.data().descuentos ?? [];
 				if (descActuales.some((d) => d.detalle === "Grupo Familiar")) continue;
 

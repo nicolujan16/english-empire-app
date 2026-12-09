@@ -13,6 +13,8 @@ import { usePathname } from "next/navigation";
 import { CalendarDays, Database, FileCheck2, KeyRound, ShieldCheck } from "lucide-react";
 import { usePermisosAsistencia } from "@/lib/asistencia/permisos";
 import { RUTA_ASISTENCIA, rutasAsistencia } from "@/lib/asistencia/rutas";
+import { rutaSinCiclo } from "@/lib/ciclos";
+import { useRutaCiclo } from "@/lib/useCiclo";
 import { suscribirPendientes } from "@/lib/asistencia/solicitudes";
 
 export default function RegistroAsistenciasLayout({
@@ -21,6 +23,8 @@ export default function RegistroAsistenciasLayout({
 	children: React.ReactNode;
 }) {
 	const pathname = usePathname();
+	// La sección es común a los ciclos: los links quedan en el espacio del ciclo actual
+	const enCiclo = useRutaCiclo();
 	const { verRecibos, esDirector } = usePermisosAsistencia();
 	// Contador de pedidos pendientes (solo el director los confirma)
 	const [pendientes, setPendientes] = useState(0);
@@ -52,8 +56,8 @@ export default function RegistroAsistenciasLayout({
 			: []),
 	];
 
-	// En el subdominio admin. la ruta llega sin el prefijo /admin
-	const ruta = pathname.startsWith("/admin") ? pathname : `/admin${pathname}`;
+	// Sin el prefijo del ciclo (y con /admin, que en el subdominio admin. llega sin él)
+	const ruta = rutaSinCiclo(pathname);
 	const esActiva = (href: string) =>
 		href === RUTA_ASISTENCIA ? ruta === RUTA_ASISTENCIA : ruta.startsWith(href);
 
@@ -67,7 +71,7 @@ export default function RegistroAsistenciasLayout({
 						return (
 							<li key={href}>
 								<Link
-									href={href}
+									href={enCiclo(href)}
 									className={`flex items-center gap-2 px-4 py-3 text-sm whitespace-nowrap border-b-2 transition-colors ${
 										activa
 											? "border-[#252d62] text-[#252d62] font-semibold"

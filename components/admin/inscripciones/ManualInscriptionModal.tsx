@@ -26,7 +26,11 @@ import {
 	getDoc,
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
-import { type Descuento } from "@/lib/cuotas";
+import { type Descuento, mesesCuotasIniciales } from "@/lib/cuotas";
+import { cicloDelDoc, cursosDelCiclo } from "@/lib/ciclos";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
+import { useCiclo } from "@/lib/useCiclo";
+import { leerCicloPorCurso } from "@/lib/services/ciclosServices";
 
 // ─── IMPORTAMOS EL SERVICIO DE CUOTAS ─────────────────────────────────────────
 import {
@@ -52,6 +56,8 @@ export interface StudentData {
 	dni: string;
 	tipo: "Titular" | "Menor";
 	edad: number;
+	/** Para calcular la edad en un ciclo que todavía no empezó */
+	fechaNacimiento?: string;
 	tutorId?: string;
 	etiquetas?: any[];
 	email?: string;
@@ -66,8 +72,11 @@ export interface CourseData {
 	cuota11enAdelante: number;
 	inicioMes: number;
 	finMes: number;
+	mesInicioCobro: number | null;
 	edadMinima: number;
 	edadMaxima: number;
+	/** Ciclo lectivo del curso: la inscripción lo copia */
+	ciclo: number;
 }
 
 export interface GrupoFamiliarInfo {
@@ -98,15 +107,26 @@ export const getTomorrow = () => {
 	return t.toISOString().split("T")[0];
 };
 
-const calcularEdad = (fechaNacimiento: string): number => {
+const calcularEdad = (fechaNacimiento: string, hoy = new Date()): number => {
 	if (!fechaNacimiento) return 0;
-	const hoy = new Date();
 	const cumple = new Date(fechaNacimiento);
 	let edad = hoy.getFullYear() - cumple.getFullYear();
 	const m = hoy.getMonth() - cumple.getMonth();
 	if (m < 0 || (m === 0 && hoy.getDate() < cumple.getDate())) edad--;
 	return Math.max(0, edad);
 };
+
+/**
+ * Edad con la que se controla el rango del curso: la de hoy, o la que va a tener al
+ * empezar las clases (1 de marzo) si el curso es de un ciclo que todavía no empezó.
+ */
+export const edadParaCiclo = (alumno: StudentData, ciclo: number): number =>
+	alumno.fechaNacimiento && ciclo > new Date().getFullYear()
+		? calcularEdad(alumno.fechaNacimiento, new Date(ciclo, 2, 1))
+		: alumno.edad;
+
+const YA_INSCRIPTO = (ciclo: number) =>
+	`Este alumno ya está inscripto en un curso del ciclo ${ciclo}. El sistema solo permite una inscripción por alumno en cada ciclo lectivo.`;
 
 async function getCursoNombre(cursoId: string): Promise<string> {
 	try {
@@ -121,6 +141,8 @@ export default function ManualInscriptionModal({
 	isOpen,
 	onClose,
 }: ManualInscriptionModalProps) {
+	// Ciclo del espacio del panel: se inscribe solo a cursos de ese ciclo
+	const ciclo = useCiclo();
 	const [step, setStep] = useState<1 | 2>(1);
 	const [alertDialog, setAlertDialog] = useState<AlertState>({
 		isOpen: false,
@@ -176,7 +198,7 @@ export default function ManualInscriptionModal({
 					query(collection(db, "Cursos"), where("active", "==", true)),
 				);
 				setCourses(
-					snap.docs.map((d) => {
+					snap.docs.filter((d) => cicloDelDoc(d.data()) === ciclo).map((d) => {
 						const data = d.data();
 						return {
 							id: d.id,
@@ -187,8 +209,10 @@ export default function ManualInscriptionModal({
 							cuota11enAdelante: data.cuota11enAdelante || 0,
 							inicioMes: data.inicioMes ?? 1,
 							finMes: data.finMes ?? 12,
+							mesInicioCobro: data.mesInicioCobro ?? null,
 							edadMinima: data.edades?.[0] ?? 0,
 							edadMaxima: data.edades?.[1] ?? 99,
+							ciclo: cicloDelDoc(data),
 						};
 					}),
 				);
@@ -203,7 +227,7 @@ export default function ManualInscriptionModal({
 			}
 		};
 		fetchCourses();
-	}, [step]);
+	}, [step, ciclo]);
 
 	useEffect(() => {
 		setOverrideAgeWarning(false);
@@ -238,8 +262,14 @@ export default function ManualInscriptionModal({
 		type: AlertState["type"] = "error",
 	) => setAlertDialog({ isOpen: true, title, message, type });
 
-	const detectarGrupoFamiliar = async (student: StudentData) => {
+	/** Grupo familiar del ciclo: miembros con algún curso de este ciclo */
+	const detectarGrupoFamiliar = async (
+		student: StudentData,
+		cicloPorCurso: Map<string, number>,
+	) => {
 		setIsCheckingGrupo(true);
+		const cursoDelCiclo = (cursos: string[] | undefined) =>
+			cursosDelCiclo(cursos, cicloPorCurso, ciclo)[0];
 		try {
 			const miembrosActivos: { nombre: string; cursoNombre: string }[] = [];
 			let tutorId = student.id;
@@ -250,10 +280,11 @@ export default function ManualInscriptionModal({
 				);
 				for (const h of hijosSnap.docs) {
 					const data = h.data();
-					if ((data.cursos ?? []).length > 0) {
+					const curso = cursoDelCiclo(data.cursos);
+					if (curso) {
 						miembrosActivos.push({
 							nombre: `${data.nombre} ${data.apellido}`,
-							cursoNombre: await getCursoNombre(data.cursos[0]),
+							cursoNombre: await getCursoNombre(curso),
 						});
 					}
 				}
@@ -262,11 +293,12 @@ export default function ManualInscriptionModal({
 				if (hijoSnap.exists()) tutorId = hijoSnap.data().tutorId ?? student.id;
 
 				const tutorSnap = await getDoc(doc(db, "Users", tutorId));
-				if (tutorSnap.exists() && (tutorSnap.data().cursos ?? []).length > 0) {
+				const cursoTutor = cursoDelCiclo(tutorSnap.data()?.cursos);
+				if (tutorSnap.exists() && cursoTutor) {
 					const td = tutorSnap.data();
 					miembrosActivos.push({
 						nombre: `${td.nombre} ${td.apellido}`,
-						cursoNombre: await getCursoNombre(td.cursos[0]),
+						cursoNombre: await getCursoNombre(cursoTutor),
 					});
 				}
 
@@ -276,10 +308,11 @@ export default function ManualInscriptionModal({
 				for (const h of hermanosSnap.docs) {
 					if (h.id === student.id) continue;
 					const data = h.data();
-					if ((data.cursos ?? []).length > 0) {
+					const curso = cursoDelCiclo(data.cursos);
+					if (curso) {
 						miembrosActivos.push({
 							nombre: `${data.nombre} ${data.apellido}`,
-							cursoNombre: await getCursoNombre(data.cursos[0]),
+							cursoNombre: await getCursoNombre(curso),
 						});
 					}
 				}
@@ -331,6 +364,9 @@ export default function ManualInscriptionModal({
 			snaps.forEach((snap: any) => {
 				if (snap && snap.exists && snap.exists()) {
 					const data = snap.data();
+					// Solo las etiquetas activas del ciclo en que se inscribe
+					if (data.activa !== true) return;
+					if (!esEtiquetaDelCiclo(data, ciclo)) return;
 					const desc = Number(data.descuentoInscripcion) || 0;
 
 					if (desc > maxDescuento) {
@@ -362,16 +398,18 @@ export default function ManualInscriptionModal({
 		setBestTag(null);
 
 		try {
-			const userSnap = await getDocs(
-				query(collection(db, "Users"), where("dni", "==", searchDni)),
-			);
+			// Los arrays `cursos` mezclan ciclos: un alumno puede tener un curso por ciclo
+			const [userSnap, cicloPorCurso] = await Promise.all([
+				getDocs(query(collection(db, "Users"), where("dni", "==", searchDni))),
+				leerCicloPorCurso(),
+			]);
+			const yaTieneCursoDelCiclo = (cursos: string[] | undefined) =>
+				cursosDelCiclo(cursos, cicloPorCurso, ciclo).length > 0;
 			if (!userSnap.empty) {
 				const d = userSnap.docs[0];
 				const data = d.data();
-				if (data.cursos?.length > 0) {
-					setSearchError(
-						"Este alumno ya se encuentra inscripto en un curso. El sistema solo permite una inscripción activa por alumno.",
-					);
+				if (yaTieneCursoDelCiclo(data.cursos)) {
+					setSearchError(YA_INSCRIPTO(ciclo));
 					setIsSearching(false);
 					return;
 				}
@@ -385,13 +423,14 @@ export default function ManualInscriptionModal({
 					dni: data.dni,
 					tipo: "Titular",
 					edad: calcularEdad(data.fechaNacimiento),
+					fechaNacimiento: data.fechaNacimiento,
 					etiquetas: tagsGuardadas,
 					email: data.email || "",
 				};
 				setFoundStudent(student);
 				setIsSearching(false);
 				await detectarMejorEtiqueta(tagsGuardadas);
-				await detectarGrupoFamiliar(student);
+				await detectarGrupoFamiliar(student, cicloPorCurso);
 				return;
 			}
 
@@ -401,10 +440,8 @@ export default function ManualInscriptionModal({
 			if (!hijoSnap.empty) {
 				const d = hijoSnap.docs[0];
 				const data = d.data();
-				if (data.cursos?.length > 0) {
-					setSearchError(
-						"Este alumno ya se encuentra inscripto en un curso. El sistema solo permite una inscripción activa por alumno.",
-					);
+				if (yaTieneCursoDelCiclo(data.cursos)) {
+					setSearchError(YA_INSCRIPTO(ciclo));
 					setIsSearching(false);
 					return;
 				}
@@ -418,6 +455,7 @@ export default function ManualInscriptionModal({
 					dni: data.dni,
 					tipo: "Menor",
 					edad: calcularEdad(data.fechaNacimiento),
+					fechaNacimiento: data.fechaNacimiento,
 					tutorId: data.tutorId,
 					etiquetas: tagsGuardadas,
 					email: data.datosTutor?.email || "",
@@ -425,7 +463,7 @@ export default function ManualInscriptionModal({
 				setFoundStudent(student);
 				setIsSearching(false);
 				await detectarMejorEtiqueta(tagsGuardadas);
-				await detectarGrupoFamiliar(student);
+				await detectarGrupoFamiliar(student, cicloPorCurso);
 				return;
 			}
 
@@ -466,6 +504,7 @@ export default function ManualInscriptionModal({
 				cursoId: selectedCourseId,
 				cursoNombre: cursoSeleccionado.nombre || "Desconocido",
 				cursoInscripcion: montoACobrar,
+				ciclo: cursoSeleccionado.ciclo,
 				metodoPago,
 				status: paymentStatus,
 				fecha: esRetroactiva
@@ -523,6 +562,8 @@ export default function ManualInscriptionModal({
 					cuota11enAdelante: cursoSeleccionado.cuota11enAdelante,
 					inicioMes: cursoSeleccionado.inicioMes,
 					finMes: cursoSeleccionado.finMes,
+					mesInicioCobro: cursoSeleccionado.mesInicioCobro,
+					ciclo: cursoSeleccionado.ciclo,
 				};
 
 				// 1. Crear cuotas (retroactivas o normal)
@@ -559,6 +600,7 @@ export default function ManualInscriptionModal({
 							foundStudent!.tipo,
 							grupoFamiliar.tutorId,
 							aplicarDescuentoMesActual,
+							cursoSeleccionado.ciclo,
 						);
 					}
 				}
@@ -591,8 +633,17 @@ export default function ManualInscriptionModal({
 				}
 			}
 
+			// Inscripción anticipada (curso de un ciclo que todavía no cobra): no se generó
+			// ninguna cuota, las genera el sistema cuando arranca el cobro del curso
+			const sinCuotasTodavia =
+				!esRetroactiva &&
+				mesesCuotasIniciales(cursoSeleccionado, new Date(), incluirPrimerMes)
+					.length === 0;
+
 			const successMessage =
-				paymentStatus === "Pendiente"
+				paymentStatus === "Confirmado" && sinCuotasTodavia
+					? `La inscripción y el pago fueron asentados correctamente.\n\nLas cuotas del ciclo ${cursoSeleccionado.ciclo} se van a generar automáticamente cuando empiece el cobro del curso${grupoFamiliar.aplica ? ", con el descuento por Grupo Familiar" : ""}.`
+					: paymentStatus === "Pendiente"
 					? grupoFamiliar.aplica
 						? "La inscripción fue registrada correctamente.\n\nEl descuento por Grupo Familiar y las cuotas se generarán cuando la inscripción sea confirmada con el pago efectivo."
 						: "La inscripción fue registrada correctamente.\n\nRecordá cobrar la inscripción antes de la fecha límite establecida."
@@ -649,7 +700,7 @@ export default function ManualInscriptionModal({
 								<div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-gray-50/50 shrink-0">
 									<div>
 										<h2 className="text-xl font-bold text-[#252d62]">
-											Nueva Inscripción Manual
+											Nueva Inscripción Manual · {ciclo}
 										</h2>
 										<div className="flex items-center gap-2 mt-1">
 											<span

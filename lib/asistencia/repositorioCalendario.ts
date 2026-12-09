@@ -17,6 +17,8 @@ import {
 } from "firebase/firestore";
 import { auth, db } from "@/lib/firebaseConfig";
 import { RESULTADOS_PENDIENTES, rangoDelMes } from "./calendario";
+import { aClaseParticular } from "./clasesParticulares";
+import { feriadosHabilitadosEn } from "./feriados";
 import { fechaAR } from "./fechas";
 import type { Liquidacion } from "./liquidacion";
 import { formatearNumero, nombreParaRecibo } from "./reciboImpreso";
@@ -24,12 +26,16 @@ import { COL, aClase, aDate, aDiaEspecial, aJornada } from "./repositorio";
 import {
 	totalDelRecibo,
 	type ClaseDictada,
+	type ClaseParticular,
 	type DiaEspecial,
 	type EdicionRecibo,
 	type Fichada,
+	type DatosReciboManual,
 	type Jornada,
+	type LineaRecibo,
 	type Persona,
 	type Recibo,
+	type ReciboManual,
 	type ResultadoFichada,
 } from "./tipos";
 
@@ -39,8 +45,12 @@ export interface DatosDelMes {
 	dictadas: ClaseDictada[];
 	/** Los guardados en Firestore (del año). armarCalendario los combina con los predeterminados */
 	diasEspeciales: DiaEspecial[];
+	/** ¿El director ya generó los feriados del año? (`Ciclos/{anio}.feriados`) */
+	feriadosHabilitados: boolean;
 	fichadas: Fichada[];
 	recibos: Recibo[];
+	/** Solo el director (tienen monto): para las secretarias llegan vacías */
+	particulares: ClaseParticular[];
 }
 
 const textoONull = (v: unknown) => (typeof v === "string" && v ? v : null);
@@ -63,6 +73,16 @@ export const aFichada = (id: string, d: DocumentData): Fichada => ({
 
 const numeroONull = (v: unknown) => (typeof v === "number" ? v : null);
 
+const aLineas = (lineas: unknown): LineaRecibo[] =>
+	Array.isArray(lineas)
+		? lineas.map((l: DocumentData) => ({
+				concepto: String(l.concepto ?? ""),
+				cantidad: String(l.cantidad ?? ""),
+				precio: numeroONull(l.precio) ?? 0,
+				total: numeroONull(l.total) ?? 0,
+			}))
+		: [];
+
 const aEdicion = (e: unknown): EdicionRecibo | null => {
 	if (!e || typeof e !== "object") return null;
 	const d = e as DocumentData;
@@ -71,16 +91,29 @@ const aEdicion = (e: unknown): EdicionRecibo | null => {
 		nombreRecibo: String(d.nombreRecibo ?? ""),
 		dni: typeof d.dni === "string" && d.dni ? d.dni : null,
 		fechaEmision: String(d.fechaEmision ?? ""),
-		lineas: d.lineas.map((l: DocumentData) => ({
-			concepto: String(l.concepto ?? ""),
-			cantidad: String(l.cantidad ?? ""),
-			precio: numeroONull(l.precio) ?? 0,
-			total: numeroONull(l.total) ?? 0,
-		})),
+		lineas: aLineas(d.lineas),
 		total: numeroONull(d.total) ?? 0,
 		editadoEn: aDate(d.editadoEn),
 	};
 };
+
+export const aReciboManual = (id: string, d: DocumentData): ReciboManual => ({
+	id,
+	periodo: String(d.periodo ?? ""),
+	categoria: String(d.categoria ?? ""),
+	nombreRecibo: String(d.nombreRecibo ?? ""),
+	dni: typeof d.dni === "string" && d.dni ? d.dni : null,
+	fechaEmision: String(d.fechaEmision ?? ""),
+	lineas: aLineas(d.lineas),
+	total: numeroONull(d.total) ?? 0,
+	numero: numeroONull(d.numero),
+	numeroTexto: typeof d.numeroTexto === "string" ? d.numeroTexto : null,
+	version: numeroONull(d.version) ?? 0,
+	imagenVersion: numeroONull(d.imagenVersion),
+	generadoEn: aDate(d.generadoEn),
+	enviadoEn: aDate(d.enviadoEn),
+	enviadoA: typeof d.enviadoA === "string" && d.enviadoA ? d.enviadoA : null,
+});
 
 export const aRecibo = (id: string, d: DocumentData): Recibo => ({
 	id,
@@ -101,12 +134,14 @@ export const aRecibo = (id: string, d: DocumentData): Recibo => ({
 	clases: Array.isArray(d.clases) ? d.clases : [],
 	cursos: Array.isArray(d.cursos) ? d.cursos : [],
 	reemplazos: Array.isArray(d.reemplazos) ? d.reemplazos : [],
+	particulares: Array.isArray(d.particulares) ? d.particulares : [],
 	totalAPagar: numeroONull(d.totalAPagar) ?? 0,
 	edicion: aEdicion(d.edicion),
 	version: numeroONull(d.version) ?? 0,
 	imagenVersion: numeroONull(d.imagenVersion),
 	generadoEn: aDate(d.generadoEn),
 	enviadoEn: aDate(d.enviadoEn),
+	enviadoA: typeof d.enviadoA === "string" && d.enviadoA ? d.enviadoA : null,
 });
 
 /**
@@ -135,11 +170,14 @@ export function suscribirMes(
 		jornadas: [],
 		dictadas: [],
 		diasEspeciales: [],
+		feriadosHabilitados: false,
 		fichadas: [],
 		recibos: [],
+		particulares: [],
 	};
 	const listas = new Set<string>();
-	const PARTES = conRecibos ? 5 : 4;
+	const PARTES = conRecibos ? 7 : 5;
+	const anio = Number(periodo.slice(0, 4));
 	const listo = (parte: string) => {
 		listas.add(parte);
 		if (listas.size === PARTES) cb({ periodo, ...datos });
@@ -176,6 +214,19 @@ export function suscribirMes(
 			},
 			onError,
 		),
+		// Si los feriados del año ya se generaron (Ciclos es de lectura pública)
+		onSnapshot(
+			doc(db, "Ciclos", String(anio)),
+			(snap) => {
+				datos.feriadosHabilitados = feriadosHabilitadosEn(anio, snap.data());
+				listo("feriadosHabilitados");
+			},
+			(e) => {
+				onError(e);
+				datos.feriadosHabilitados = feriadosHabilitadosEn(anio, null);
+				listo("feriadosHabilitados");
+			},
+		),
 		onSnapshot(
 			query(
 				collection(db, COL.fichadas),
@@ -204,10 +255,68 @@ export function suscribirMes(
 				},
 				onError,
 			),
+			onSnapshot(
+				enRango(COL.clasesParticulares),
+				(snap) => {
+					datos.particulares = snap.docs.map((d) => aClaseParticular(d.id, d.data()));
+					listo("particulares");
+				},
+				onError,
+			),
 		);
 	}
 
 	return () => unsubs.forEach((u) => u());
+}
+
+/** Año de la numeración de recibos: el del día en que se genera (no el del período) */
+export const anioDeRecibos = () => Number(fechaAR(new Date()).slice(0, 4));
+
+/** `Contadores/recibos-YYYY { ultimo }`: el último número entregado ese año */
+const refContadorRecibos = (anio: number) => doc(db, COL.contadores, `recibos-${anio}`);
+
+/** Escucha el último número de recibo entregado en el año (0 si todavía no hay ninguno) */
+export function escucharUltimoNumeroRecibo(
+	anio: number,
+	cb: (ultimo: number) => void,
+	onError: (e: Error) => void,
+): () => void {
+	return onSnapshot(
+		refContadorRecibos(anio),
+		(snap) => cb(snap.exists() ? Number(snap.data().ultimo) || 0 : 0),
+		onError,
+	);
+}
+
+/**
+ * Fija el número que va a tener el próximo recibo nuevo del año. Sirve para seguir la
+ * numeración de los recibos que se hacían antes a mano. Solo puede avanzar (lo exigen
+ * también las reglas de Firestore), para no repetir un número ya entregado.
+ */
+export async function fijarProximoNumeroRecibo(anio: number, proximo: number): Promise<void> {
+	if (!Number.isInteger(proximo) || proximo < 1)
+		throw new Error("El número tiene que ser un entero mayor que 0.");
+	const ref = refContadorRecibos(anio);
+	await runTransaction(db, async (tx) => {
+		const snap = await tx.get(ref);
+		const ultimo = snap.exists() ? Number(snap.data().ultimo) || 0 : 0;
+		if (proximo <= ultimo)
+			throw new Error(
+				`El N° ${formatearNumero(ultimo, anio)} ya se usó: el próximo tiene que ser ${ultimo + 1} o más.`,
+			);
+		if (proximo === ultimo + 1) return; // ya es ese
+		tx.set(ref, { ultimo: proximo - 1, actualizadoEn: serverTimestamp() });
+		tx.set(doc(collection(db, COL.auditoria)), {
+			accion: "fijar_proximo_numero_recibo",
+			coleccion: COL.contadores,
+			docId: ref.id,
+			motivo: null,
+			detalle: { anterior: ultimo + 1, proximo },
+			porUid: auth.currentUser?.uid ?? "desconocido",
+			porEmail: auth.currentUser?.email ?? null,
+			en: serverTimestamp(),
+		});
+	});
 }
 
 /**
@@ -231,8 +340,8 @@ export async function generarRecibo(
 	const ref = doc(db, COL.recibos, id);
 	const fechaEmision = edicion?.fechaEmision || fechaAR(new Date());
 	// El número correlativo es del año en que se genera, aunque se edite la fecha
-	const anio = Number(fechaAR(new Date()).slice(0, 4));
-	const refContador = doc(db, COL.contadores, `recibos-${anio}`);
+	const anio = anioDeRecibos();
+	const refContador = refContadorRecibos(anio);
 	const nombreRecibo = persona ? nombreParaRecibo(persona) : l.nombre;
 	const dni = persona?.dni ?? null;
 	// El recibo lo ve la dueña por su uid (personalId): una secretaria que también es
@@ -269,7 +378,7 @@ export async function generarRecibo(
 			numero,
 			numeroTexto,
 			fechaEmision,
-			// Todas las partes: horas (secretarias), clases, cursos y reemplazos
+			// Todas las partes: horas (secretarias), clases, cursos, reemplazos y particulares
 			totalMinutos: l.totalMinutos,
 			minutosEnClase: l.totalMinutos === null ? null : l.minutosEnClase,
 			precioHora: l.precioHora,
@@ -277,6 +386,7 @@ export async function generarRecibo(
 			clases: l.clases,
 			cursos: l.cursos,
 			reemplazos: l.reemplazos,
+			particulares: l.particulares,
 			totalAPagar: l.totalAPagar,
 			version,
 			imagenVersion: null,
@@ -300,6 +410,7 @@ export async function generarRecibo(
 			edicion: edicion ? { ...edicion, editadoEn: new Date() } : null,
 			generadoEn: new Date(),
 			enviadoEn: null,
+			enviadoA: null,
 		};
 	});
 }
@@ -332,6 +443,108 @@ export async function guardarImagenRecibo(recibo: Recibo, imagen: string): Promi
 		publicadoEn: serverTimestamp(),
 	});
 	batch.update(doc(db, COL.recibos, recibo.id), {
+		imagenVersion: recibo.version,
+	});
+	await batch.commit();
+}
+
+// ── Recibos manuales (otras personas: community manager, limpieza...) ───────────
+
+/** Escucha los recibos manuales de un mes, del número más bajo al más alto */
+export function suscribirRecibosManuales(
+	periodo: string,
+	cb: (recibos: ReciboManual[]) => void,
+	onError: (e: Error) => void,
+): () => void {
+	return onSnapshot(
+		query(collection(db, COL.recibosManuales), where("periodo", "==", periodo)),
+		(snap) =>
+			cb(
+				snap.docs
+					.map((d) => aReciboManual(d.id, d.data()))
+					.sort((a, b) => (a.numero ?? 0) - (b.numero ?? 0)),
+			),
+		onError,
+	);
+}
+
+/**
+ * Crea un recibo manual (sin `id`) o guarda los cambios de uno existente (con `id`).
+ * Como los automáticos: el nuevo toma el próximo número del año y el que se edita
+ * conserva el suyo y sube la `version` (la imagen anterior queda vieja).
+ * Devuelve el recibo tal como quedó, para dibujar y guardar su imagen.
+ */
+export async function guardarReciboManual(
+	periodo: string,
+	datos: DatosReciboManual,
+	id: string | null = null,
+): Promise<ReciboManual> {
+	const ref = id
+		? doc(db, COL.recibosManuales, id)
+		: doc(db, COL.recibosManuales, `manual_${doc(collection(db, COL.recibosManuales)).id}`);
+	const anio = anioDeRecibos();
+	const refContador = refContadorRecibos(anio);
+
+	return runTransaction(db, async (tx) => {
+		const actual = id ? await tx.get(ref) : null;
+		if (id && !actual?.exists()) throw new Error("No se encontró el recibo.");
+		const contador = await tx.get(refContador);
+		const previo = actual?.exists() ? actual.data() : null;
+
+		let numero: number;
+		let numeroTexto: string;
+		if (typeof previo?.numero === "number" && typeof previo?.numeroTexto === "string") {
+			numero = previo.numero;
+			numeroTexto = previo.numeroTexto;
+		} else {
+			numero = (contador.exists() ? Number(contador.data().ultimo) || 0 : 0) + 1;
+			numeroTexto = formatearNumero(numero, anio);
+			tx.set(refContador, { ultimo: numero, actualizadoEn: serverTimestamp() });
+		}
+
+		const guardado = {
+			periodo,
+			categoria: datos.categoria.trim(),
+			nombreRecibo: datos.nombreRecibo.trim(),
+			dni: datos.dni,
+			fechaEmision: datos.fechaEmision,
+			lineas: datos.lineas,
+			total: datos.total,
+			numero,
+			numeroTexto,
+			version: (Number(previo?.version) || 0) + 1,
+			imagenVersion: null,
+		};
+		const porUid = auth.currentUser?.uid ?? "desconocido";
+		tx.set(ref, {
+			...guardado,
+			generadoEn: serverTimestamp(),
+			generadoPor: porUid,
+			// Quién y cuándo lo creó la primera vez
+			creadoEn: previo?.creadoEn ?? serverTimestamp(),
+			creadoPor: previo?.creadoPor ?? porUid,
+		});
+
+		return { id: ref.id, ...guardado, generadoEn: new Date(), enviadoEn: null, enviadoA: null };
+	});
+}
+
+/** Guarda la imagen de un recibo manual y marca qué versión la tiene */
+export async function guardarImagenReciboManual(
+	recibo: ReciboManual,
+	imagen: string,
+): Promise<void> {
+	const batch = writeBatch(db);
+	batch.set(doc(db, COL.recibosImagenes, recibo.id), {
+		// No tiene dueña con cuenta: solo la ve el director (ver puedeVerRecibo)
+		personalId: null,
+		email: null,
+		periodo: recibo.periodo,
+		version: recibo.version,
+		imagen, // data URL JPG
+		generadaEn: serverTimestamp(),
+	});
+	batch.update(doc(db, COL.recibosManuales, recibo.id), {
 		imagenVersion: recibo.version,
 	});
 	await batch.commit();

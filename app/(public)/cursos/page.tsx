@@ -7,6 +7,8 @@ import { CourseCard } from "@/components/website/cursos/CourseCard";
 // --- FIRESTORE IMPORTS ---
 import { collection, getDocs, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { cicloDelDoc, nombreConCiclo } from "@/lib/ciclos";
+import { leerInscripcionWeb } from "@/lib/services/ciclosServices";
 
 export interface Curso {
 	id: string;
@@ -39,13 +41,21 @@ export default function CursosPage() {
 				const cursosRef = collection(db, "Cursos");
 				// Solo traemos los cursos que estén activos
 				const q = query(cursosRef, where("active", "==", true));
-				const snapshot = await getDocs(q);
+				// …y solo los de ciclos con la inscripción por la web abierta
+				const [snapshot, inscripcionWeb] = await Promise.all([
+					getDocs(q),
+					leerInscripcionWeb(),
+				]);
+				// Si hay más de un ciclo abierto, el nombre lleva el año (pueden repetirse)
+				const variosCiclos = inscripcionWeb.abiertos.length > 1;
 
 				const fetchedCursos: Curso[] = [];
 				const uniqueCategories = new Set<string>();
 
 				snapshot.forEach((doc) => {
 					const data = doc.data();
+					const ciclo = cicloDelDoc(data);
+					if (!inscripcionWeb.abierta(ciclo)) return;
 
 					// 🚀 Formateador de edades con soporte para "+X años"
 					let edadesStr = "Todas las edades";
@@ -68,7 +78,9 @@ export default function CursosPage() {
 
 					fetchedCursos.push({
 						id: doc.id,
-						nombre: data.nombre || "Curso sin nombre",
+						nombre: variosCiclos
+							? nombreConCiclo(data.nombre || "Curso sin nombre", ciclo)
+							: data.nombre || "Curso sin nombre",
 						categoria: data.categoria || "Otros",
 						edades: edadesStr,
 						descripcion: data.descripcion || "",

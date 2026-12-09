@@ -88,6 +88,97 @@ export function aplicarDescuentos(
 	return Math.round(precioBase * (1 - totalPorcentaje / 100));
 }
 
+// ─── Meses con cuota según el ciclo lectivo del curso ────────────────────────
+//
+// Un curso cobra cuotas solo en los meses [mesInicioCobro..finMes] del año de su ciclo
+// (ver lib/ciclos.ts). Lo usan el panel, el webhook de Mercado Pago y el cron de
+// functions/ (que tiene su propia copia: es otro paquete).
+
+export interface CursoCobro {
+	ciclo: number;
+	mesInicioCobro?: number | null;
+	inicioMes?: number | null;
+	finMes?: number | null;
+}
+
+export interface MesCuota {
+	mes: number;
+	anio: number;
+	esPrimerMes: boolean;
+}
+
+/** Primer mes con cuota (el mismo criterio que el cron) */
+export const mesDesdeCobro = (c: CursoCobro) =>
+	c.mesInicioCobro ?? c.inicioMes ?? 3;
+
+/** Último mes con cuota */
+export const mesHastaCobro = (c: CursoCobro) => c.finMes ?? 12;
+
+/** ¿El curso cobra la cuota de ese mes? (mes de 1 a 12) */
+export function seCobraMes(c: CursoCobro, mes: number, anio: number): boolean {
+	return anio === c.ciclo && mes >= mesDesdeCobro(c) && mes <= mesHastaCobro(c);
+}
+
+const mesSiguiente = (hoy: Date) => {
+	const s = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 1);
+	return { mes: s.getMonth() + 1, anio: s.getFullYear() };
+};
+
+/**
+ * Cuotas que genera una inscripción al momento de confirmarse:
+ * - la del mes actual (primer mes, con el monto proporcional), si el curso la cobra;
+ * - desde el día 20, la del mes siguiente (el cron ya pasó para ese mes), si la cobra.
+ * Una inscripción anticipada (ej. en diciembre a un curso del año que viene) no genera
+ * ninguna: las genera el cron cuando arranca el cobro del curso.
+ */
+export function mesesCuotasIniciales(
+	c: CursoCobro,
+	hoy: Date,
+	incluirPrimerMes = true,
+): MesCuota[] {
+	const meses: MesCuota[] = [];
+	const mes = hoy.getMonth() + 1;
+	const anio = hoy.getFullYear();
+	if (incluirPrimerMes && seCobraMes(c, mes, anio)) {
+		meses.push({ mes, anio, esPrimerMes: true });
+	}
+	if (hoy.getDate() >= 20) {
+		const sig = mesSiguiente(hoy);
+		if (seCobraMes(c, sig.mes, sig.anio)) meses.push({ ...sig, esPrimerMes: false });
+	}
+	return meses;
+}
+
+/**
+ * Cuotas de una inscripción con fecha pasada: cada mes que el curso cobra desde el de la
+ * inscripción hasta el actual, y desde el día 20 también el siguiente. El primero es el
+ * "primer mes" (se puede omitir con `incluirPrimerMes`).
+ */
+export function mesesCuotasRetroactivas(
+	c: CursoCobro,
+	fechaInscripcion: Date,
+	hoy: Date,
+	incluirPrimerMes = true,
+): MesCuota[] {
+	const meses: MesCuota[] = [];
+	const desde = fechaInscripcion.getFullYear() * 12 + fechaInscripcion.getMonth();
+	const hasta = hoy.getFullYear() * 12 + hoy.getMonth();
+	let primero = true;
+	for (let mes = mesDesdeCobro(c); mes <= mesHastaCobro(c); mes++) {
+		const indice = c.ciclo * 12 + (mes - 1);
+		if (indice < desde || indice > hasta) continue;
+		if (!(primero && !incluirPrimerMes)) {
+			meses.push({ mes, anio: c.ciclo, esPrimerMes: primero });
+		}
+		primero = false;
+	}
+	if (hoy.getDate() >= 20) {
+		const sig = mesSiguiente(hoy);
+		if (seCobraMes(c, sig.mes, sig.anio)) meses.push({ ...sig, esPrimerMes: false });
+	}
+	return meses;
+}
+
 /**
  * Precio final que debe pagar el usuario por una cuota pendiente:
  * - Si tiene un monto ajustado manualmente, ese monto manda.

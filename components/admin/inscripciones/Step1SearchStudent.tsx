@@ -10,6 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { motion } from "framer-motion";
 import Link from "next/link";
+import { useRutaCiclo } from "@/lib/useCiclo";
 import { StudentData, GrupoFamiliarInfo } from "./ManualInscriptionModal"; // Importamos las interfaces del padre
 
 interface Step1Props {
@@ -41,6 +42,7 @@ export default function Step1SearchStudent({
 	onNext,
 	onClose,
 }: Step1Props) {
+	const ruta = useRutaCiclo();
 	return (
 		<form onSubmit={handleSearchStudent} className="space-y-6">
 			<div className="space-y-4">
@@ -86,7 +88,7 @@ export default function Step1SearchStudent({
 							<p className="text-sm text-red-800 font-medium">{searchError}</p>
 						</div>
 						{searchError.includes("No se encontró") && (
-							<Link href="/admin/alumnos" onClick={onClose}>
+							<Link href={ruta("/admin/usuarios")} onClick={onClose}>
 								<Button
 									variant="outline"
 									className="w-full text-sm border-red-200 text-[#EE1120] hover:bg-red-100"

@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { cicloDelDoc } from "@/lib/ciclos";
+import { useCiclo } from "@/lib/useCiclo";
 
 // --- INTERFACES ---
 interface StudentRow {
@@ -312,6 +314,8 @@ export default function UserInfoModal({
 	onClose,
 	coursesMap,
 }: UserInfoModalProps) {
+	// Los cursos de los hijos que se muestran son los del ciclo del espacio (como los del alumno)
+	const ciclo = useCiclo();
 	const [hijos, setHijos] = useState<HijoDetalle[]>([]);
 	const [courseDetails, setCourseDetails] = useState<CourseDetailsMap>({});
 	const [isLoadingHijos, setIsLoadingHijos] = useState(false);
@@ -335,6 +339,7 @@ export default function UserInfoModal({
 			setIsLoadingHijos(true);
 			try {
 				const allCourseIds: string[] = [...student.cursos];
+				let hijosData: HijoDetalle[] = [];
 
 				const userDoc = await getDoc(
 					doc(db, student.tipo === "Menor" ? "Hijos" : "Users", student.id),
@@ -357,7 +362,7 @@ export default function UserInfoModal({
 							getDoc(doc(db, "Hijos", hijoId)),
 						);
 						const hijosDocs = await Promise.all(hijosPromises);
-						const hijosData: HijoDetalle[] = hijosDocs
+						hijosData = hijosDocs
 							.filter((d) => d.exists())
 							.map((d) => {
 								const h = d.data();
@@ -375,7 +380,6 @@ export default function UserInfoModal({
 									cuotasPagadas: h.cuotasPagadas || {},
 								};
 							});
-						setHijos(hijosData);
 					}
 
 					if (allCourseIds.length > 0) {
@@ -384,7 +388,7 @@ export default function UserInfoModal({
 						);
 						const detailsMap: CourseDetailsMap = {};
 						courseDocs.forEach((cd) => {
-							if (cd.exists()) {
+							if (cd.exists() && cicloDelDoc(cd.data()) === ciclo) {
 								const d = cd.data();
 								detailsMap[cd.id] = {
 									nombre: d.nombre || "",
@@ -394,7 +398,12 @@ export default function UserInfoModal({
 							}
 						});
 						setCourseDetails(detailsMap);
+						hijosData = hijosData.map((h) => ({
+							...h,
+							cursos: h.cursos.filter((id) => id in detailsMap),
+						}));
 					}
+					if (student.isTutor && data.hijos?.length > 0) setHijos(hijosData);
 				}
 			} catch (err) {
 				console.error("Error cargando datos del modal:", err);
@@ -404,7 +413,7 @@ export default function UserInfoModal({
 		};
 
 		fetchExtraData();
-	}, [isOpen, student]);
+	}, [isOpen, student, ciclo]);
 
 	if (!student) return null;
 

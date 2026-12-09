@@ -4,6 +4,7 @@ import CuotaPagada from "@/components/email/CuotaPagada";
 import Bienvenida from "@/components/email/Bienvenida";
 import BienvenidaConLink from "@/components/email/BienvenidaConLink";
 import AusenciaInjustificada from "@/components/email/AusenciaInjustificada";
+import ReciboPersonal from "@/components/email/ReciboPersonal";
 import { adminDb } from "@/lib/firebaseAdmin";
 import { FieldValue } from "firebase-admin/firestore";
 
@@ -16,6 +17,8 @@ interface ResendPayload {
 	to: string[];
 	subject: string;
 	html: string;
+	/** `content` en base64 */
+	attachments?: { filename: string; content: string }[];
 }
 
 interface ResendResult {
@@ -66,7 +69,8 @@ type TipoMail =
 	| "cuota"
 	| "bienvenida"
 	| "bienvenida-con-link"
-	| "ausencia";
+	| "ausencia"
+	| "recibo";
 
 async function registrarEnvioMail(
 	destino: string,
@@ -255,6 +259,44 @@ export async function enviarCorreoAusencia({
 		return { success: true, data };
 	} catch (error) {
 		console.error("Error en emailService (Ausencia):", error);
+		return { success: false, error };
+	}
+}
+
+// ----------- Recibos del personal (con la imagen adjunta) -----------
+
+interface SendReciboParams {
+	emailDestino: string;
+	nombre: string;
+	numeroTexto: string;
+	periodo: string; // "Noviembre 2026"
+	nombreArchivo: string;
+	imagenBase64: string; // JPG, sin el prefijo "data:image/jpeg;base64,"
+}
+
+export async function enviarCorreoRecibo({
+	emailDestino,
+	nombre,
+	numeroTexto,
+	periodo,
+	nombreArchivo,
+	imagenBase64,
+}: SendReciboParams) {
+	try {
+		const html = await render(ReciboPersonal({ nombre, numeroTexto, periodo }));
+
+		const { data, restantes } = await sendEmailViaResend({
+			from: "English Empire Institute <pagos@englishempire.com.ar>",
+			to: [emailDestino],
+			subject: `Recibo N° ${numeroTexto} · ${periodo} - English Empire Institute`,
+			html,
+			attachments: [{ filename: nombreArchivo, content: imagenBase64 }],
+		});
+
+		await registrarEnvioMail(emailDestino, "recibo", restantes);
+		return { success: true, data };
+	} catch (error) {
+		console.error("Error en emailService (Recibo):", error);
 		return { success: false, error };
 	}
 }

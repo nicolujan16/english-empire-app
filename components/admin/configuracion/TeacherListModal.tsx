@@ -30,6 +30,7 @@ import {
 	arrayRemove,
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { cicloDelDoc, nombreConCiclo } from "@/lib/ciclos";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -87,15 +88,19 @@ export default function TeacherListModal({ isOpen, onClose }: Props) {
 			]);
 
 			// 1. Armamos un diccionario/mapa de cursos para buscar rápido el nombre
+			// Puede haber un "Kinder A" por ciclo lectivo: el nombre lleva el año
 			const cursosMap: Record<string, string> = {};
-			const cursosList: Curso[] = cursosSnap.docs.map((d) => {
-				cursosMap[d.id] = d.data().nombre;
-				return {
-					id: d.id,
-					nombre: d.data().nombre,
-				};
+			const cursosList = cursosSnap.docs.map((d) => {
+				const ciclo = cicloDelDoc(d.data());
+				const nombre = nombreConCiclo(d.data().nombre, ciclo);
+				cursosMap[d.id] = nombre;
+				return { id: d.id, nombre, ciclo };
 			});
-			setAllCursos(cursosList);
+			// El ciclo más nuevo primero
+			cursosList.sort((a, b) =>
+				a.ciclo !== b.ciclo ? b.ciclo - a.ciclo : a.nombre.localeCompare(b.nombre),
+			);
+			setAllCursos(cursosList.map(({ id, nombre }): Curso => ({ id, nombre })));
 
 			// 2. Mapeamos a los profesores y leemos su array "cursosAsignados"
 			const list: Teacher[] = teachersSnap.docs.map((d) => {

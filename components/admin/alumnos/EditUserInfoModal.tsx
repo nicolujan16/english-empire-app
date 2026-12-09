@@ -31,6 +31,10 @@ import {
 	getDoc,
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { cicloDelDoc, cursosDelCiclo } from "@/lib/ciclos";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
+import { useCiclo } from "@/lib/useCiclo";
+import { leerCicloPorCurso } from "@/lib/services/ciclosServices";
 import {
 	StudentRow,
 	CourseMap,
@@ -72,6 +76,8 @@ export default function EditUserInfoModal({
 	onSuccess,
 	coursesMap,
 }: EditUserInfoModalProps) {
+	// Ciclo del espacio del panel: los cursos del alumno que se editan son los de este ciclo
+	const ciclo = useCiclo();
 	const [titularForm, setTitularForm] = useState<TitularForm>({
 		nombre: "",
 		apellido: "",
@@ -96,6 +102,11 @@ export default function EditUserInfoModal({
 	const [etiquetasDisponibles, setEtiquetasDisponibles] = useState<
 		EtiquetaDisponible[]
 	>([]);
+	// Ids de todas las etiquetas del ciclo (activas o no): el array `etiquetas` del alumno
+	// mezcla ciclos y al guardar solo se tocan las de este
+	const [idsEtiquetasDelCiclo, setIdsEtiquetasDelCiclo] = useState<Set<string>>(
+		new Set(),
+	);
 	const [etiquetasSeleccionadas, setEtiquetasSeleccionadas] = useState<
 		Set<string>
 	>(new Set());
@@ -113,15 +124,16 @@ export default function EditUserInfoModal({
 			try {
 				const [cursosSnap, etiquetasSnap] = await Promise.all([
 					getDocs(collection(db, "Cursos")),
-					getDocs(
-						query(
-							collection(db, "EtiquetasDescuento"),
-							where("activa", "==", true),
-						),
-					),
+					getDocs(collection(db, "EtiquetasDescuento")),
 				]);
+				const etiquetasDelCiclo = etiquetasSnap.docs.filter((d) =>
+					esEtiquetaDelCiclo(d.data(), ciclo),
+				);
+				setIdsEtiquetasDelCiclo(new Set(etiquetasDelCiclo.map((d) => d.id)));
+				// Reasignar solo a cursos del mismo ciclo (el del espacio del panel)
 				setAllCourses(
 					cursosSnap.docs
+						.filter((d) => cicloDelDoc(d.data()) === ciclo)
 						.map((d) => ({
 							id: d.id,
 							nombre: d.data().nombre || d.id,
@@ -131,8 +143,9 @@ export default function EditUserInfoModal({
 						}))
 						.sort((a, b) => a.nombre.localeCompare(b.nombre)),
 				);
+				// Se asignan solo las activas del ciclo del espacio
 				setEtiquetasDisponibles(
-					etiquetasSnap.docs.map((d) => ({
+					etiquetasDelCiclo.filter((d) => d.data().activa === true).map((d) => ({
 						id: d.id,
 						nombre: d.data().nombre,
 						descripcion: d.data().descripcion,
@@ -148,7 +161,7 @@ export default function EditUserInfoModal({
 			}
 		};
 		fetchData();
-	}, [isOpen]);
+	}, [isOpen, ciclo]);
 
 	// ── Inicializar form ──────────────────────────────────────────────────────
 	useEffect(() => {
@@ -422,14 +435,22 @@ export default function EditUserInfoModal({
 		await actualizarCuotasFuturasPorEtiquetas(student.id, etiquetasArray);
 
 		if (student.isTutor && aplicarAHijos && hijosIds.length > 0) {
+			// A cada hijo se le reemplazan solo las etiquetas de este ciclo
+			const delCiclo = etiquetasArray.filter((id) => idsEtiquetasDelCiclo.has(id));
 			await Promise.all(
-				hijosIds.map((hijoId) =>
-					updateDoc(doc(db, "Hijos", hijoId), { etiquetas: etiquetasArray }),
-				),
+				hijosIds.map(async (hijoId) => {
+					const hijoSnap = await getDoc(doc(db, "Hijos", hijoId));
+					const deOtrosCiclos = ((hijoSnap.data()?.etiquetas ?? []) as string[]).filter(
+						(id) => !idsEtiquetasDelCiclo.has(id),
+					);
+					await updateDoc(doc(db, "Hijos", hijoId), {
+						etiquetas: [...deOtrosCiclos, ...delCiclo],
+					});
+				}),
 			);
 			await Promise.all(
 				hijosIds.map((hijoId) =>
-					actualizarCuotasFuturasPorEtiquetas(hijoId, etiquetasArray)
+					actualizarCuotasFuturasPorEtiquetas(hijoId, delCiclo)
 				)
 			);
 		}
@@ -444,16 +465,21 @@ export default function EditUserInfoModal({
 				porcentaje: e!.descuentoCuota,
 			}));
 
-		const cuotasSnap = await getDocs(
-			query(
-				collection(db, "Cuotas"),
-				where("alumnoId", "==", alumnoId),
-				where("estado", "==", "Pendiente")
-			)
-		);
+		const [cuotasSnap, cicloPorCurso] = await Promise.all([
+			getDocs(
+				query(
+					collection(db, "Cuotas"),
+					where("alumnoId", "==", alumnoId),
+					where("estado", "==", "Pendiente")
+				)
+			),
+			leerCicloPorCurso(),
+		]);
 
 		for (const cuotaDoc of cuotasSnap.docs) {
 			const data = cuotaDoc.data();
+			// Solo las cuotas de cursos de este ciclo: las etiquetas son del ciclo
+			if (cicloPorCurso.get(data.cursoId) !== ciclo) continue;
 			if (esCuotaFutura(data.mes, data.anio)) {
 				const descuentosActuales = data.descuentos || [];
 				
@@ -498,10 +524,15 @@ export default function EditUserInfoModal({
 	};
 
 	// ── Limpiar Grupo Familiar (Efecto Dominó) ────────────────────────────────
+	// Por ciclo: cuenta los miembros con cursos de este ciclo y solo toca sus cuotas
 	const limpiarGrupoFamiliarSiCorresponde = async () => {
 		if (!student) return;
 
 		try {
+			const cicloPorCurso = await leerCicloPorCurso();
+			const tieneCursoDelCiclo = (cursos: string[] | undefined) =>
+				cursosDelCiclo(cursos, cicloPorCurso, ciclo).length > 0;
+
 			let tutorId = student.id;
 			if (student.tipo !== "Titular") {
 				const hijoSnap = await getDoc(doc(db, "Hijos", student.id));
@@ -511,7 +542,7 @@ export default function EditUserInfoModal({
 			const miembrosActivosIds: string[] = [];
 
 			const tutorSnap = await getDoc(doc(db, "Users", tutorId));
-			if (tutorSnap.exists() && (tutorSnap.data().cursos?.length || 0) > 0) {
+			if (tutorSnap.exists() && tieneCursoDelCiclo(tutorSnap.data().cursos)) {
 				miembrosActivosIds.push(tutorId);
 			}
 
@@ -519,7 +550,7 @@ export default function EditUserInfoModal({
 				query(collection(db, "Hijos"), where("tutorId", "==", tutorId)),
 			);
 			hijosSnap.forEach((h) => {
-				if ((h.data().cursos?.length || 0) > 0) {
+				if (tieneCursoDelCiclo(h.data().cursos)) {
 					miembrosActivosIds.push(h.id);
 				}
 			});
@@ -537,6 +568,7 @@ export default function EditUserInfoModal({
 
 				for (const cuotaDoc of cuotasSnap.docs) {
 					const data = cuotaDoc.data();
+					if (cicloPorCurso.get(data.cursoId) !== ciclo) continue;
 
 					if (esCuotaFutura(data.mes, data.anio)) {
 						const descuentosActuales = data.descuentos || [];

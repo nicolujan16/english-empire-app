@@ -10,7 +10,7 @@ import Link from "next/link";
 import { Hourglass, Loader2, Send, X, XCircle } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { fechaHoraCorta } from "@/lib/asistencia/fechas";
-import { rutasAsistencia } from "@/lib/asistencia/rutas";
+import { useRutasAsistencia } from "@/lib/asistencia/rutas";
 import {
 	ETIQUETA_TIPO,
 	cancelarSolicitud,
@@ -43,6 +43,7 @@ export default function PedidosDelDia({
 	notificar: Notificar;
 }) {
 	const { adminData } = useAdminAuth();
+	const rutasAsistencia = useRutasAsistencia();
 	const yo = usuarioActual(adminData?.nombre);
 	const [cancelando, setCancelando] = useState<string | null>(null);
 

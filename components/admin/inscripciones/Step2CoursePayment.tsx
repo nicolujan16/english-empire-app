@@ -30,7 +30,10 @@ import {
 	CourseData,
 	GrupoFamiliarInfo,
 	TagDiscount,
+	edadParaCiclo,
 } from "./ManualInscriptionModal";
+import { mesesCuotasRetroactivas } from "@/lib/cuotas";
+import { CICLO_INICIAL } from "@/lib/ciclos";
 
 interface Step2Props {
 	foundStudent: StudentData | null;
@@ -102,11 +105,16 @@ export default function Step2CoursePayment({
 	onAjusteChange,
 }: Step2Props) {
 	const selectedCourse = courses.find((c) => c.id === selectedCourseId);
+	// En un ciclo que todavía no empezó, cuenta la edad que va a tener al empezar las clases
+	const edadAlumno =
+		foundStudent && selectedCourse
+			? edadParaCiclo(foundStudent, selectedCourse.ciclo)
+			: (foundStudent?.edad ?? 0);
 	const isAgeWarning =
 		selectedCourse &&
 		foundStudent &&
-		(foundStudent.edad < selectedCourse.edadMinima ||
-			foundStudent.edad > selectedCourse.edadMaxima);
+		(edadAlumno < selectedCourse.edadMinima ||
+			edadAlumno > selectedCourse.edadMaxima);
 
 	const montoBaseInscripcion = selectedCourse?.inscripcion || 0;
 	const montoFinalInscripcion =
@@ -196,39 +204,23 @@ export default function Step2CoursePayment({
 		if (!isPastInscription || !pastDate) return null;
 
 		const fechaIns = new Date(pastDate + "T12:00:00");
-		
-		if (fechaIns.getFullYear() < 2026) {
+
+		if (fechaIns.getFullYear() < CICLO_INICIAL) {
 			return { error: true, meses: [], total: 0 };
 		}
+		if (!selectedCourse) return { error: false, meses: [], total: 0 };
 
-		const hoy = new Date();
-		const meses: string[] = [];
-
-		const mesInicio = Math.max(fechaIns.getMonth() + 1, selectedCourse?.inicioMes || 1);
-		const cursor = new Date(fechaIns.getFullYear(), mesInicio - 1, 1);
-		const mesActualDate = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
-
-		let esPrimerIteracion = true;
-		while (cursor <= mesActualDate) {
-			// Si el admin optó por no generar el primer mes, lo salteamos en el preview
-			if (esPrimerIteracion && !incluirPrimerMes) {
-				esPrimerIteracion = false;
-				cursor.setMonth(cursor.getMonth() + 1);
-				continue;
-			}
-			meses.push(`${MESES_NOMBRES[cursor.getMonth()]} ${cursor.getFullYear()}`);
-			esPrimerIteracion = false;
-			cursor.setMonth(cursor.getMonth() + 1);
-		}
-
-		if (hoy.getDate() >= 20) {
-			const sig = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 1);
-			meses.push(`${MESES_NOMBRES[sig.getMonth()]} ${sig.getFullYear()}`);
-		}
+		// Los mismos meses que va a generar crearCuotasRetroactivas (los del ciclo del curso)
+		const meses = mesesCuotasRetroactivas(
+			selectedCourse,
+			fechaIns,
+			new Date(),
+			incluirPrimerMes,
+		).map((m) => `${MESES_NOMBRES[m.mes - 1]} ${m.anio}`);
 
 		return { error: false, meses, total: meses.length };
 	// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [isPastInscription, pastDate, selectedCourse?.inicioMes, incluirPrimerMes]);
+	}, [isPastInscription, pastDate, selectedCourse, incluirPrimerMes]);
 
 	// Fecha máxima para inscripción pasada: ayer (cualquier día anterior al de hoy)
 	const maxPastDate = useMemo(() => {
@@ -583,8 +575,11 @@ export default function Step2CoursePayment({
 											</>
 										)}{" "}
 										El alumno tiene{" "}
-										<span className="font-bold">{foundStudent?.edad}</span>{" "}
-										años.
+										<span className="font-bold">{edadAlumno}</span> años
+										{selectedCourse.ciclo > new Date().getFullYear()
+											? ` al empezar el ciclo ${selectedCourse.ciclo}`
+											: ""}
+										.
 									</p>
 								</div>
 							</div>
@@ -649,7 +644,7 @@ export default function Step2CoursePayment({
 									<input
 										type="date"
 										value={pastDate}
-										min="2026-01-01"
+										min={`${CICLO_INICIAL}-01-01`}
 										max={maxPastDate}
 										onChange={(e) => setPastDate(e.target.value)}
 										disabled={isSubmitting}
@@ -662,7 +657,7 @@ export default function Step2CoursePayment({
 								</div>
 								{pastDatePreview?.error && (
 									<p className="text-xs text-red-500 font-semibold mt-1">
-										Solo se permiten fechas del ciclo lectivo 2026
+										Solo se permiten fechas desde el ciclo lectivo {CICLO_INICIAL}
 									</p>
 								)}
 

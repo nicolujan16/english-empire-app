@@ -13,6 +13,8 @@ import { useAuth } from "@/context/AuthContext";
 
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { cicloDelDoc } from "@/lib/ciclos";
+import { leerInscripcionWeb } from "@/lib/services/ciclosServices";
 // Importamos el ícono User para el nuevo modal
 import { Loader2, User } from "lucide-react";
 
@@ -98,9 +100,16 @@ function CursoDetailsPage() {
 
 			try {
 				const docRef = doc(db, "Cursos", urlId);
-				const docSnap = await getDoc(docRef);
+				const [docSnap, inscripcionWeb] = await Promise.all([
+					getDoc(docRef),
+					leerInscripcionWeb(),
+				]);
 
-				if (docSnap.exists()) {
+				// Los cursos de un ciclo con la inscripción web cerrada no se muestran
+				if (
+					docSnap.exists() &&
+					inscripcionWeb.abierta(cicloDelDoc(docSnap.data()))
+				) {
 					const data = docSnap.data();
 
 					let cantClases = 0;
@@ -121,6 +130,7 @@ function CursoDetailsPage() {
 
 					const cursoData: CursoObject = {
 						id: docSnap.id,
+						ciclo: cicloDelDoc(data),
 						nombre: data.nombre || "Curso sin nombre",
 						descripcion: descripcionArray,
 						duracion: "Anual",

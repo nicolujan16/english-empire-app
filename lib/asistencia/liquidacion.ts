@@ -17,6 +17,9 @@
  *   titulares.ts), el valor de la clase (pago mensual de la titular ÷ sus clases del
  *   curso en el mes, feriados incluidos) se le resta a la titular y se le suma a
  *   quien la dio.
+ * - Clases particulares (cualquiera): las carga Juan a mano con su monto, que se le
+ *   suma tal cual a quien la dio. Cuentan siempre (los días especiales no las afectan)
+ *   y, como cualquier clase, su tiempo no se paga como hora de secretaria.
  *
  * Así salen solos los cuatro casos: secretaria, profesora, secretaria que reemplaza
  * y secretaria que también es profesora.
@@ -39,8 +42,10 @@ import {
 } from "./pagoCursos";
 import type {
 	ClaseLiquidada,
+	ClaseParticular,
 	Curso,
 	CursoLiquidado,
+	ParticularLiquidada,
 	Persona,
 	Recibo,
 	ReemplazoLiquidado,
@@ -68,6 +73,8 @@ export interface Liquidacion {
 	clases: ClaseLiquidada[];
 	cursos: CursoLiquidado[];
 	reemplazos: ReemplazoLiquidado[];
+	/** Clases particulares que dio (cada una con su monto) */
+	particulares: ParticularLiquidada[];
 	totalAPagar: number;
 	/** true si falta algún precio: esa parte se calculó en $0 */
 	faltaPrecio: boolean;
@@ -86,6 +93,8 @@ export interface DatosLiquidacion {
 	diasEspeciales: DiaEspecialCalendario[];
 	personal: Persona[];
 	cursos: Curso[];
+	/** Clases particulares del mes (solo las lee el director) */
+	particulares?: ClaseParticular[];
 }
 
 /** Minutos que suma una jornada (misma regla que el calendario) */
@@ -217,6 +226,30 @@ export function liquidarPersona(
 		}),
 	);
 
+	// ── Clases particulares que dio (activas, del mes) ──
+	const particularesDadas = (datos.particulares ?? [])
+		.filter(
+			(c) =>
+				c.estado === "Activa" &&
+				c.profesoraId === empleado.id &&
+				c.fecha.startsWith(datos.periodo),
+		)
+		.sort((a, b) =>
+			a.fecha === b.fecha
+				? a.horaInicio.localeCompare(b.horaInicio)
+				: a.fecha.localeCompare(b.fecha),
+		);
+	const particulares = particularesDadas.map(
+		(c): ParticularLiquidada => ({
+			claseId: c.id,
+			fecha: c.fecha,
+			horaInicio: c.horaInicio,
+			horaFin: c.horaFin,
+			detalle: c.detalle,
+			monto: c.monto,
+		}),
+	);
+
 	// ── Horas (secretarias): sus turnos menos el tiempo que estuvo dando clase ──
 	const precioHora = esSecretaria ? (persona?.precioHora ?? null) : null;
 	let totalMinutos: number | null = null;
@@ -224,7 +257,8 @@ export function liquidarPersona(
 	if (esSecretaria) {
 		const suyas = datos.jornadas.filter((j) => j.empleadoId === empleado.id);
 		const brutos = suyas.reduce((acc, j) => acc + minutosQueCuentan(j), 0);
-		minutosEnClase = suyas.reduce((acc, j) => acc + minutosEnClaseDeJornada(j, dadas), 0);
+		const enClase = [...dadas, ...particularesDadas];
+		minutosEnClase = suyas.reduce((acc, j) => acc + minutosEnClaseDeJornada(j, enClase), 0);
 		totalMinutos = Math.max(0, brutos - minutosEnClase);
 	}
 	const totalHoras = redondearCentavos(((precioHora ?? 0) * (totalMinutos ?? 0)) / 60);
@@ -276,6 +310,7 @@ export function liquidarPersona(
 		(acc, r) => acc + (r.tipo === "dio" ? r.monto : -r.monto),
 		0,
 	);
+	const totalParticulares = particulares.reduce((acc, p) => acc + p.monto, 0);
 
 	return {
 		personalId: empleado.id,
@@ -290,10 +325,13 @@ export function liquidarPersona(
 		clases,
 		cursos,
 		reemplazos,
+		particulares,
 		precio: precioHora,
 		precioEsPromedio: false,
 		cantidadCursos: cursos.length,
-		totalAPagar: redondearCentavos(totalHoras + totalCursos + totalReemplazos),
+		totalAPagar: redondearCentavos(
+			totalHoras + totalCursos + totalReemplazos + totalParticulares,
+		),
 		faltaPrecio:
 			(esSecretaria && precioHora === null && (totalMinutos ?? 0) > 0) ||
 			cursos.some(
@@ -344,6 +382,7 @@ export type EstadoRecibo = "sin_generar" | "generado" | "desactualizado";
 export function estadoRecibo(l: Liquidacion, recibo?: Recibo): EstadoRecibo {
 	if (!recibo) return "sin_generar";
 	const reemplazos = recibo.reemplazos ?? [];
+	const particulares = recibo.particulares ?? [];
 	const igual =
 		recibo.totalAPagar === l.totalAPagar &&
 		(recibo.totalMinutos ?? null) === l.totalMinutos &&
@@ -367,6 +406,15 @@ export function estadoRecibo(l: Liquidacion, recibo?: Recibo): EstadoRecibo {
 				r.tipo === l.reemplazos[i].tipo &&
 				r.otraId === l.reemplazos[i].otraId &&
 				r.monto === l.reemplazos[i].monto,
+		) &&
+		particulares.length === l.particulares.length &&
+		particulares.every(
+			(p, i) =>
+				p.claseId === l.particulares[i].claseId &&
+				p.monto === l.particulares[i].monto &&
+				p.horaInicio === l.particulares[i].horaInicio &&
+				p.horaFin === l.particulares[i].horaFin &&
+				p.detalle === l.particulares[i].detalle,
 		);
 	return igual ? "generado" : "desactualizado";
 }

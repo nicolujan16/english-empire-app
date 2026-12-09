@@ -6,11 +6,14 @@
  *   Juan elige si el instituto se adhiere o no a cada uno.
  * - Juan puede agregar días: feriados que falten o días especiales del instituto.
  * Los días adheridos que son "sin clases" hacen que las clases de ese día no cuenten.
+ * - Desde 2027, los feriados de cada año cuentan recién cuando el director los genera
+ *   (botón "Generar feriados"); hasta entonces se ven como vista previa.
  */
 import React, { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import {
 	AlertCircle,
+	CalendarCheck,
 	CalendarOff,
 	ChevronLeft,
 	ChevronRight,
@@ -19,12 +22,20 @@ import {
 	Plus,
 	Trash2,
 } from "lucide-react";
+import { doc, onSnapshot, serverTimestamp, setDoc } from "firebase/firestore";
+import { db } from "@/lib/firebaseConfig";
+import { useAdminAuth } from "@/context/AdminAuthContext";
+import { usePermisosAsistencia } from "@/lib/asistencia/permisos";
 import { Button } from "@/components/ui/button";
 import {
+	TODOS_HABILITADOS,
 	combinarDiasEspeciales,
+	feriadosHabilitadosEn,
 	predeterminadosPorId,
+	tieneAjustesDelAnio,
 	type FeriadoPredeterminado,
 } from "@/lib/asistencia/feriados";
+import { CICLO_INICIAL } from "@/lib/ciclos";
 import { DIAS_SEMANA, diaSemanaDeFecha, fechaAR, fechaLarga } from "@/lib/asistencia/fechas";
 import type { RepositorioCarga } from "@/lib/asistencia/repositorio";
 import type {
@@ -154,6 +165,36 @@ export default function TabFeriados({
 	const [aEliminar, setAEliminar] = useState<DiaEspecial | null>(null);
 	const [eliminando, setEliminando] = useState(false);
 
+	// Generación de los feriados del año (solo el director)
+	const { esDirector } = usePermisosAsistencia();
+	const { adminUser, adminData } = useAdminAuth();
+	const [habilitacion, setHabilitacion] = useState<{
+		anio: number;
+		habilitados: boolean;
+	} | null>(null);
+	const [confirmarGenerar, setConfirmarGenerar] = useState(false);
+	const [generando, setGenerando] = useState(false);
+	const [errorGenerar, setErrorGenerar] = useState<string | null>(null);
+
+	useEffect(
+		() =>
+			onSnapshot(
+				doc(db, "Ciclos", String(anio)),
+				(snap) =>
+					setHabilitacion({
+						anio,
+						habilitados: feriadosHabilitadosEn(anio, snap.data()),
+					}),
+				() =>
+					setHabilitacion({ anio, habilitados: feriadosHabilitadosEn(anio, null) }),
+			),
+		[anio],
+	);
+	// null mientras carga el año: no se muestra el aviso hasta saber
+	const habilitados =
+		habilitacion?.anio === anio ? habilitacion.habilitados : null;
+	const faltanAjustes = anio > CICLO_INICIAL && !tieneAjustesDelAnio(anio);
+
 	useEffect(
 		() =>
 			repo.suscribirDiasEspeciales(
@@ -173,7 +214,13 @@ export default function TabFeriados({
 	const dias = useMemo(
 		() =>
 			delAnio
-				? combinarDiasEspeciales(delAnio, `${anio}-01-01`, `${anio}-12-31`)
+				? // Se muestran todos (vista previa si el año no está generado)
+					combinarDiasEspeciales(
+						delAnio,
+						`${anio}-01-01`,
+						`${anio}-12-31`,
+						TODOS_HABILITADOS,
+					)
 				: null,
 		[delAnio, anio],
 	);
@@ -281,9 +328,45 @@ export default function TabFeriados({
 		}
 	};
 
+	const generarFeriados = async () => {
+		if (!adminUser) return;
+		setGenerando(true);
+		setErrorGenerar(null);
+		try {
+			// Ciclos/{anio}: solo el director puede escribirlo (firestore.rules)
+			await setDoc(
+				doc(db, "Ciclos", String(anio)),
+				{
+					anio,
+					feriados: {
+						habilitados: true,
+						cantidad: predeterminados.size,
+						habilitadoEn: serverTimestamp(),
+						habilitadoPorUid: adminUser.uid,
+						habilitadoPorNombre: adminData?.nombre ?? "",
+					},
+				},
+				{ merge: true },
+			);
+			notificar(
+				`Se generaron los feriados ${anio}: ya cuentan para el calendario y los recibos.`,
+			);
+			setConfirmarGenerar(false);
+		} catch (e) {
+			setErrorGenerar(mensajeDeError(e));
+		} finally {
+			setGenerando(false);
+		}
+	};
+
 	const etiquetasPredeterminado = (p: FeriadoPredeterminado | undefined) =>
 		p ? (
 			<>
+				{habilitados === false && (
+					<Chip className="bg-amber-50 text-amber-700 border-amber-100">
+						Vista previa
+					</Chip>
+				)}
 				<Chip className="bg-gray-50 text-gray-600 border-gray-200">
 					{p.ambito === "nacional" ? "Nacional" : "Provincial · La Rioja"}
 				</Chip>
@@ -363,6 +446,48 @@ export default function TabFeriados({
 					cuentan.
 				</span>
 			</div>
+
+			{/* Año sin generar: los predeterminados todavía no cuentan */}
+			{habilitados === false && (
+				<div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center gap-3">
+					<div className="flex items-start gap-2 flex-1">
+						<AlertCircle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+						<div>
+							<p className="text-sm font-bold text-amber-800">
+								Los feriados {anio} todavía no están generados
+							</p>
+							<p className="text-xs text-amber-700 mt-0.5">
+								Los feriados nacionales y de La Rioja de {anio} se ven como vista
+								previa: todavía no cuentan para el calendario ni para los recibos.
+								Los días que agregues a mano cuentan igual.
+								{esDirector
+									? " Revisá la lista y generalos con el botón."
+									: " Solo el director puede generarlos."}
+							</p>
+						</div>
+					</div>
+					{esDirector && (
+						<Button
+							onClick={() => {
+								setErrorGenerar(null);
+								setConfirmarGenerar(true);
+							}}
+							className="bg-[#252d62] hover:bg-[#1a2148] text-white font-bold rounded-xl flex items-center gap-2 shrink-0"
+						>
+							<CalendarCheck className="w-4 h-4" /> Generar feriados {anio}
+						</Button>
+					)}
+				</div>
+			)}
+
+			{/* Los días que decreta el Gobierno cada año no salen de una regla */}
+			{faltanAjustes && (
+				<p className="px-1 text-xs text-gray-500">
+					Los días no laborables con fines turísticos de {anio} todavía no están
+					en la lista: el Gobierno no los había publicado. Cuando salgan, cargalos
+					con “Agregar día especial” (tipo feriado).
+				</p>
+			)}
 
 			{errorCarga && (
 				<div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2">
@@ -550,6 +675,34 @@ export default function TabFeriados({
 						/>
 					</div>
 				</Campo>
+			</ModalFormulario>
+
+			{/* Confirmación de la generación de feriados */}
+			<ModalFormulario
+				abierto={confirmarGenerar}
+				onCerrar={() => setConfirmarGenerar(false)}
+				titulo={`Generar feriados ${anio}`}
+				subtitulo="Nacionales y de La Rioja"
+				icono={CalendarCheck}
+				error={errorGenerar}
+				guardando={generando}
+				onGuardar={generarFeriados}
+				textoGuardar="Generar feriados"
+			>
+				<div className="space-y-2 text-sm text-gray-600">
+					<p>
+						Los <strong>{predeterminados.size} feriados</strong> de la lista van a
+						empezar a contar para el calendario y los recibos de {anio}, con la
+						adhesión que tenga marcada cada uno.
+					</p>
+					<p>Después podés seguir cambiando la adhesión de cada feriado.</p>
+					{faltanAjustes && (
+						<p className="text-amber-700">
+							Todavía faltan los días no laborables con fines turísticos de {anio}:
+							cuando el Gobierno los publique, cargalos a mano.
+						</p>
+					)}
+				</div>
 			</ModalFormulario>
 
 			{/* Confirmación de borrado */}

@@ -37,6 +37,8 @@ import {
 	Timestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { cicloDelDoc, cursosDelCiclo, rutaEnCiclo } from "@/lib/ciclos";
+import { useCiclo } from "@/lib/useCiclo";
 
 interface ChartData {
 	mes: string;
@@ -63,6 +65,8 @@ const MESES_NOMBRES = [
 export default function AdminDashboardPage() {
 	const router = useRouter();
 	const { adminUser, adminData, isLoading: authLoading } = useAdminAuth();
+	// Alumnos y cursos activos son los del ciclo del espacio; lo financiero va por fecha
+	const ciclo = useCiclo();
 
 	// 🚀 ESTADOS PARA EL FILTRO DE FECHA (Por defecto: mes y año actual)
 	const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
@@ -92,7 +96,7 @@ export default function AdminDashboardPage() {
 		if (authLoading) return;
 		if (!adminUser || adminData?.rol !== "admin") {
 			if (adminData?.rol == "secretario") {
-				router.push("/admin/inscripciones");
+				router.push(rutaEnCiclo("/admin/inscripciones", ciclo));
 				return;
 			}
 			router.push("/admin-login");
@@ -115,16 +119,24 @@ export default function AdminDashboardPage() {
 					egresos: 0,
 				}));
 
-				// ── 1. Cursos activos ──────────────────────────────────────────
-				const snapCursos = await getDocs(
-					query(collection(db, "Cursos"), where("active", "==", true)),
+				// ── 1. Cursos activos del ciclo ────────────────────────────────
+				const snapCursos = await getDocs(collection(db, "Cursos"));
+				const cicloPorCurso = new Map(
+					snapCursos.docs.map((d) => [d.id, cicloDelDoc(d.data())]),
 				);
+				const cursosActivos = snapCursos.docs.filter(
+					(d) => d.data().active === true && cicloDelDoc(d.data()) === ciclo,
+				).length;
 
-				// ── 2. Alumnos activos ─────────────────────────────────────────
+				// ── 2. Alumnos con algún curso del ciclo ───────────────────────
+				// (los arrays `cursos` mezclan cursos de todos los ciclos)
 				const [snapUsers, snapHijos] = await Promise.all([
 					getDocs(query(collection(db, "Users"), where("cursos", "!=", []))),
 					getDocs(query(collection(db, "Hijos"), where("cursos", "!=", []))),
 				]);
+				const totalAlumnos = [...snapUsers.docs, ...snapHijos.docs].filter(
+					(d) => cursosDelCiclo(d.data().cursos, cicloPorCurso, ciclo).length > 0,
+				).length;
 
 				// ── 3. Cuotas pagadas ──────────────────────────────────────────
 				const snapCuotas = await getDocs(
@@ -240,8 +252,8 @@ export default function AdminDashboardPage() {
 				});
 
 				setMetrics({
-					totalAlumnos: snapUsers.size + snapHijos.size,
-					cursosActivos: snapCursos.size,
+					totalAlumnos,
+					cursosActivos,
 					nuevasInscripcionesMes: inscripcionesMesActual,
 					ingresosMes: ingresosMesActual,
 					egresosMes: egresosMesActual,
@@ -259,7 +271,7 @@ export default function AdminDashboardPage() {
 
 		fetchDashboardData();
 		// 🚀 Agregamos selectedYear y selectedMonth a las dependencias para que se dispare al cambiar
-	}, [authLoading, adminUser, adminData, router, selectedYear, selectedMonth]);
+	}, [authLoading, adminUser, adminData, router, selectedYear, selectedMonth, ciclo]);
 
 	if (authLoading || isLoading) {
 		return (
@@ -318,7 +330,7 @@ export default function AdminDashboardPage() {
 					icon={Users}
 					label="Alumnos activos"
 					value={metrics.totalAlumnos.toString()}
-					trend="En todos los cursos"
+					trend={`En los cursos del ciclo ${ciclo}`}
 				/>
 				<MetricsCard
 					icon={UserPlus}
@@ -330,7 +342,7 @@ export default function AdminDashboardPage() {
 					icon={BookOpen}
 					label="Cursos activos"
 					value={metrics.cursosActivos.toString()}
-					trend="Catálogo habilitado"
+					trend={`Ciclo ${ciclo}`}
 				/>
 				<MetricsCard
 					icon={Clock}

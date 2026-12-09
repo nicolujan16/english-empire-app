@@ -24,7 +24,12 @@ import { adminDb } from "@/lib/firebaseAdmin";
 import { REGLAS_FICHADA, aHHMM, aMinutos, agruparBloques, decidirToque, type Bloque, type ClaseProgramada } from "../bloques";
 import { interpretarHorarios, vigenciaDelCurso } from "../cursosInstituto";
 import { fechaAR, formatMinutos, horaAR, minutosEntre, diaSemanaDeFecha } from "../fechas";
-import { combinarDiasEspeciales, diasQueAplican } from "../feriados";
+import {
+	aniosDelRango,
+	combinarDiasEspeciales,
+	diasQueAplican,
+	feriadosHabilitadosEn,
+} from "../feriados";
 import { idClaseDictada, idLlaveroPendiente, type DiaEspecial } from "../tipos";
 import { leerDiasAsignados } from "../titulares";
 import { normalizarUid } from "../uid";
@@ -98,18 +103,14 @@ const nombreDe = (d: DocumentData) => `${d.nombre ?? ""} ${d.apellido ?? ""}`.tr
 async function bloquesDelDia(profesoraId: string, cursoIds: string[], fecha: string): Promise<Bloque[]> {
 	if (cursoIds.length === 0) return [];
 	const dia = diaSemanaDeFecha(fecha);
-	const anio = Number(fecha.slice(0, 4));
 	const snaps = await adminDb.getAll(...cursoIds.map((id) => adminDb.collection(COL.cursos).doc(id)));
 	const clases: ClaseProgramada[] = [];
 	for (const s of snaps) {
 		const d = s.data();
 		if (!s.exists || !d || (d.active ?? d.activo) === false) continue;
-		// Vigencia por meses: se prueba el año del toque y el anterior (cursos que cruzan de año)
-		const vigente = [anio, anio - 1].some((a) => {
-			const v = vigenciaDelCurso(d, a);
-			return v.fechaInicio <= fecha && fecha <= v.fechaFin;
-		});
-		if (!vigente) continue;
+		// Vigencia por meses, en el año del ciclo lectivo del curso
+		const v = vigenciaDelCurso(d);
+		if (fecha < v.fechaInicio || v.fechaFin < fecha) continue;
 		const deHoy = interpretarHorarios(d.horarios).horarios.filter((h) => h.dia === dia);
 		if (deHoy.length === 0) continue;
 		const profesoras = await adminDb
@@ -137,8 +138,18 @@ async function bloquesDelDia(profesoraId: string, cursoIds: string[], fecha: str
 	return agruparBloques(clases);
 }
 
-/** Días especiales que aplican entre dos fechas (guardados + feriados predeterminados) */
+/**
+ * Días especiales que aplican entre dos fechas: los guardados y los feriados
+ * predeterminados de los años que el director ya generó (`Ciclos/{anio}.feriados`).
+ */
 export async function diasEspecialesEntre(desde: string, hasta: string): Promise<DiaEspecial[]> {
+	const anios = aniosDelRango(desde, hasta);
+	const ciclos = await Promise.all(
+		anios.map((a) => adminDb.collection("Ciclos").doc(String(a)).get()),
+	);
+	const habilitados = new Set(
+		anios.filter((a, i) => feriadosHabilitadosEn(a, ciclos[i].data())),
+	);
 	const snap = await adminDb
 		.collection(COL.diasEspeciales)
 		.where("fecha", ">=", desde)
@@ -161,7 +172,9 @@ export async function diasEspecialesEntre(desde: string, hasta: string): Promise
 			predeterminado: d.predeterminado === true,
 		};
 	});
-	return diasQueAplican(combinarDiasEspeciales(guardados, desde, hasta));
+	return diasQueAplican(
+		combinarDiasEspeciales(guardados, desde, hasta, (a) => habilitados.has(a)),
+	);
 }
 
 const diasEspecialesDe = (fecha: string) => diasEspecialesEntre(fecha, fecha);

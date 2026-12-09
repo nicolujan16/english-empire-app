@@ -53,6 +53,7 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { formatPesos } from "@/lib/asistencia/dinero";
+import type { ClaseParticular } from "@/lib/asistencia/tipos";
 
 // ─── Tipos públicos ───────────────────────────────────────────────────────────
 
@@ -168,9 +169,14 @@ interface CalendarioAsistenciaProps {
 	/** Por id de empleado */
 	montos?: Record<string, MontoEmpleado>;
 	recibos?: EstadoRecibosMes;
+	/** Clases particulares del mes (solo el director: tienen monto) */
+	particulares?: ClaseParticular[];
 	onAgregarJornada?: (fecha: string) => void;
 	onEditarJornada?: (jornada: JornadaCalendario) => void;
 	onEditarClase?: (clase: ClaseCalendario) => void;
+	/** "Agregar clase" en el panel del día: de un curso o (director) particular */
+	onAgregarClase?: (fecha: string) => void;
+	onEditarParticular?: (clase: ClaseParticular) => void;
 	onAgregarDiaEspecial?: (fecha: string) => void;
 	onEditarDiaEspecial?: (dia: DiaEspecialCalendario) => void;
 	onResolverPendiente?: (pendiente: PendienteCalendario) => void;
@@ -403,9 +409,12 @@ export default function CalendarioAsistencia({
 	isLoading = false,
 	montos = {},
 	recibos,
+	particulares = [],
 	onAgregarJornada,
 	onEditarJornada,
 	onEditarClase,
+	onAgregarClase,
+	onEditarParticular,
 	onAgregarDiaEspecial,
 	onEditarDiaEspecial,
 	onResolverPendiente,
@@ -491,6 +500,16 @@ export default function CalendarioAsistencia({
 		[pendientes, filtroEmpleado],
 	);
 
+	const particularesFiltradas = useMemo(
+		() =>
+			verProfesoras
+				? particulares.filter(
+						(c) => filtroEmpleado === "todos" || c.profesoraId === filtroEmpleado,
+					)
+				: [],
+		[particulares, filtroEmpleado, verProfesoras],
+	);
+
 	// ── Agrupado por día ───────────────────────────────────────────────────────
 	const porDia = useMemo(() => {
 		const mapa: Record<
@@ -499,19 +518,22 @@ export default function CalendarioAsistencia({
 				jornadas: JornadaCalendario[];
 				clases: ClaseCalendario[];
 				pendientes: PendienteCalendario[];
+				particulares: ClaseParticular[];
 			}
 		> = {};
 		const get = (f: string) =>
-			(mapa[f] ??= { jornadas: [], clases: [], pendientes: [] });
+			(mapa[f] ??= { jornadas: [], clases: [], pendientes: [], particulares: [] });
 		jornadasFiltradas.forEach((j) => get(j.fecha).jornadas.push(j));
 		clasesFiltradas.forEach((c) => get(c.fecha).clases.push(c));
 		pendientesFiltrados.forEach((p) => get(p.fecha).pendientes.push(p));
+		particularesFiltradas.forEach((c) => get(c.fecha).particulares.push(c));
 		Object.values(mapa).forEach((d) => {
 			d.jornadas.sort((a, b) => a.entrada.getTime() - b.entrada.getTime());
 			d.clases.sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
+			d.particulares.sort((a, b) => a.horaInicio.localeCompare(b.horaInicio));
 		});
 		return mapa;
-	}, [jornadasFiltradas, clasesFiltradas, pendientesFiltrados]);
+	}, [jornadasFiltradas, clasesFiltradas, pendientesFiltrados, particularesFiltradas]);
 
 	const alertasDelDia = (fecha: string) => {
 		const d = porDia[fecha];
@@ -893,12 +915,15 @@ export default function CalendarioAsistencia({
 								const clasesDadas =
 									clasesComputables.filter(cuentaParaRecibo).length;
 								const clasesTotal = clasesComputables.length;
+								const particularesDia =
+									d?.particulares.filter((c) => c.estado === "Activa").length ?? 0;
 								const alertas = alertasDelDia(fecha);
 								const esHoy = fecha === hoy;
 								const esFuturo = fecha > hoy;
 								const vacio =
 									jornadasActivas.length === 0 &&
 									clasesTotal === 0 &&
+									particularesDia === 0 &&
 									especiales.length === 0;
 								const soloProgramadas =
 									esFuturo || (esHoy && clasesDadas === 0);
@@ -943,6 +968,9 @@ export default function CalendarioAsistencia({
 											)}
 											{clasesTotal > 0 && (
 												<span className="w-2 h-2 rounded-full bg-purple-500" />
+											)}
+											{particularesDia > 0 && (
+												<span className="w-2 h-2 rounded-full bg-teal-500" />
 											)}
 											{especiales.length > 0 && (
 												<span className={`w-2 h-2 rounded-full ${colorDia.punto}`} />
@@ -995,6 +1023,12 @@ export default function CalendarioAsistencia({
 													{soloProgramadas
 														? `${clasesTotal} programada${clasesTotal > 1 ? "s" : ""}`
 														: `${clasesDadas}/${clasesTotal} clases`}
+												</span>
+											)}
+											{particularesDia > 0 && (
+												<span className="flex items-center gap-1 text-[11px] font-semibold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded-md truncate">
+													<UserCheck className="w-3 h-3 shrink-0" />
+													{particularesDia} particular{particularesDia > 1 ? "es" : ""}
 												</span>
 											)}
 											{vacio && !esFuturo && (
@@ -1234,7 +1268,7 @@ export default function CalendarioAsistencia({
 								</DialogTitle>
 								<DialogDescription className="text-indigo-200 text-sm font-medium">
 									{detalleDia
-										? `${detalleDia.jornadas.length} jornada${detalleDia.jornadas.length === 1 ? "" : "s"} · ${detalleDia.clases.length} clase${detalleDia.clases.length === 1 ? "" : "s"}`
+										? `${detalleDia.jornadas.length} jornada${detalleDia.jornadas.length === 1 ? "" : "s"} · ${detalleDia.clases.length} clase${detalleDia.clases.length === 1 ? "" : "s"}${detalleDia.particulares.length > 0 ? ` · ${detalleDia.particulares.length} particular${detalleDia.particulares.length === 1 ? "" : "es"}` : ""}`
 										: "Sin actividad registrada"}
 									{especialesDelDia.length > 0 && " · Día especial"}
 								</DialogDescription>
@@ -1347,7 +1381,7 @@ export default function CalendarioAsistencia({
 											<p className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
 												Secretarias
 											</p>
-											{onAgregarJornada && (
+											{onAgregarJornada && !antesDelInicio(diaSeleccionado) && (
 												<button
 													onClick={() => onAgregarJornada(diaSeleccionado)}
 													className="flex items-center gap-1 text-xs font-bold text-[#252d62] hover:text-[#4338ca] transition-colors"
@@ -1435,13 +1469,25 @@ export default function CalendarioAsistencia({
 								{/* Clases */}
 								{verProfesoras && (
 									<section className="space-y-2">
-										<p className="px-1 text-[10px] font-bold uppercase tracking-wider text-gray-500">
-											Clases
-										</p>
-										{!detalleDia || detalleDia.clases.length === 0 ? (
-											<p className="px-3 py-4 text-center text-sm text-gray-400 bg-white rounded-xl border border-gray-100">
-												No hay clases programadas
+										<div className="flex items-center justify-between px-1">
+											<p className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
+												Clases
 											</p>
+											{onAgregarClase && !antesDelInicio(diaSeleccionado) && (
+												<button
+													onClick={() => onAgregarClase(diaSeleccionado)}
+													className="flex items-center gap-1 text-xs font-bold text-[#252d62] hover:text-[#4338ca] transition-colors"
+												>
+													<Plus className="w-3.5 h-3.5" /> Agregar clase
+												</button>
+											)}
+										</div>
+										{!detalleDia || detalleDia.clases.length === 0 ? (
+											!detalleDia?.particulares.length && (
+												<p className="px-3 py-4 text-center text-sm text-gray-400 bg-white rounded-xl border border-gray-100">
+													No hay clases programadas
+												</p>
+											)
 										) : (
 											detalleDia.clases.map((c) => {
 												const d = c.dictada;
@@ -1568,6 +1614,62 @@ export default function CalendarioAsistencia({
 												);
 											})
 										)}
+
+										{/* Clases particulares (solo las ve el director) */}
+										{detalleDia?.particulares.map((c) => {
+											const anulada = c.estado === "Anulada";
+											return (
+												<div
+													key={c.id}
+													className={`flex items-center justify-between gap-3 p-3 bg-white rounded-xl border border-teal-100 shadow-sm ${anulada ? "opacity-60" : ""}`}
+												>
+													<div className="min-w-0">
+														<div className="flex items-center gap-2 mb-1">
+															<span className="flex items-center gap-1.5 text-xs text-teal-700 font-bold bg-teal-50 px-2 py-0.5 rounded-md border border-teal-100 shrink-0">
+																<Clock className="w-3 h-3" />
+																{c.horaInicio}–{c.horaFin}
+															</span>
+															<p
+																className={`font-bold text-gray-900 text-sm truncate ${anulada ? "line-through" : ""}`}
+															>
+																Clase particular
+															</p>
+														</div>
+														<p className="text-xs text-gray-500 truncate">
+															{c.profesoraNombre}
+															{c.detalle && ` · ${c.detalle}`}
+															{verMontos && ` · ${formatPesos(c.monto)}`}
+														</p>
+													</div>
+													<div className="flex items-center gap-2 shrink-0">
+														{anulada ? (
+															<Badge
+																icon={Ban}
+																className="bg-gray-100 text-gray-400 border-gray-200"
+															>
+																Anulada
+															</Badge>
+														) : (
+															<Badge
+																icon={UserCheck}
+																className="bg-teal-50 text-teal-700 border-teal-100"
+															>
+																Particular
+															</Badge>
+														)}
+														{onEditarParticular && !anulada && (
+															<button
+																onClick={() => onEditarParticular(c)}
+																className="p-1.5 rounded-lg text-gray-400 hover:text-[#252d62] hover:bg-indigo-50 transition-colors"
+																aria-label="Editar clase particular"
+															>
+																<Pencil className="w-4 h-4" />
+															</button>
+														)}
+													</div>
+												</div>
+											);
+										})}
 									</section>
 								)}
 							</div>

@@ -14,18 +14,21 @@ import {
 } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
 import { StudentDetails } from "@/types";
+import { cicloDelDoc, nombreConCiclo } from "@/lib/ciclos";
 
 interface CourseDetails {
 	id: string;
 	nombre: string;
 	inicioMes: number;
 	finMes: number;
+	/** Ciclo lectivo del curso: sus cuotas son las de ese año */
+	ciclo: number;
 }
 
 type CuotaEstadoBadge =
 	| { tipo: "al-dia" }
-	| { tipo: "pendiente"; mes: number }
-	| { tipo: "atraso"; desdeMes: number };
+	| { tipo: "pendiente"; mes: number; anio: number }
+	| { tipo: "atraso"; desdeMes: number; anio: number };
 
 interface CourseRow {
 	courseId: string;
@@ -44,6 +47,7 @@ interface CoursesListProps {
 interface CuotaDoc {
 	estado: string;
 	mes: number;
+	anio: number;
 }
 
 const MESES = [
@@ -61,21 +65,26 @@ const MESES = [
 	"Diciembre",
 ];
 
-function calcularEstadoCuota(cuotas: CuotaDoc[]): CuotaEstadoBadge {
+/** Las cuotas son de un solo año (el del ciclo del curso): se comparan año y mes con hoy */
+function calcularEstadoCuota(cuotas: CuotaDoc[], anio: number): CuotaEstadoBadge {
 	const ahora = new Date();
 	const mesActual = ahora.getMonth() + 1;
+	const anioActual = ahora.getFullYear();
 
 	const pendientes = cuotas.filter((c) => c.estado === "Pendiente");
 
-	const atrasadas = pendientes.filter((c) => c.mes < mesActual);
+	const atrasadas = pendientes.filter(
+		(c) => anio < anioActual || (anio === anioActual && c.mes < mesActual),
+	);
 	if (atrasadas.length > 0) {
 		const mesMasAntiguo = Math.min(...atrasadas.map((c) => c.mes));
-		return { tipo: "atraso", desdeMes: mesMasAntiguo };
+		return { tipo: "atraso", desdeMes: mesMasAntiguo, anio };
 	}
 
-	const pendienteActual = pendientes.find((c) => c.mes === mesActual);
+	const pendienteActual =
+		anio === anioActual && pendientes.find((c) => c.mes === mesActual);
 	if (pendienteActual) {
-		return { tipo: "pendiente", mes: mesActual };
+		return { tipo: "pendiente", mes: mesActual, anio };
 	}
 
 	return { tipo: "al-dia" };
@@ -84,20 +93,23 @@ function calcularEstadoCuota(cuotas: CuotaDoc[]): CuotaEstadoBadge {
 async function fetchCuotasEstado(
 	alumnoId: string,
 	cursoId: string,
+	anio: number,
 ): Promise<CuotaEstadoBadge> {
-	const anioActual = new Date().getFullYear();
-
 	const q = query(
 		collection(db, "Cuotas"),
 		where("alumnoId", "==", alumnoId),
 		where("cursoId", "==", cursoId),
-		where("anio", "==", anioActual),
+		where("anio", "==", anio),
 	);
 
 	const snapshot = await getDocs(q);
 	const cuotas = snapshot.docs.map((d) => d.data() as CuotaDoc);
-	return calcularEstadoCuota(cuotas);
+	return calcularEstadoCuota(cuotas, anio);
 }
+
+/** "Marzo", o "Marzo 2026" si no es del año actual */
+const nombreMes = (mes: number, anio: number) =>
+	anio === new Date().getFullYear() ? MESES[mes - 1] : `${MESES[mes - 1]} ${anio}`;
 
 function CuotaBadge({
 	estado,
@@ -116,14 +128,15 @@ function CuotaBadge({
 	if (estado.tipo === "pendiente") {
 		return (
 			<span className="py-1 px-3 rounded-full text-sm font-bold bg-yellow-100 text-yellow-800">
-				{showPrefix ? "Cuota pendiente" : "Pendiente"} {MESES[estado.mes - 1]}
+				{showPrefix ? "Cuota pendiente" : "Pendiente"}{" "}
+				{nombreMes(estado.mes, estado.anio)}
 			</span>
 		);
 	}
 	return (
 		<span className="py-1 px-3 rounded-full text-sm font-bold bg-red-100 text-red-800">
 			{showPrefix ? "Cuota atrasada desde" : "Atraso desde"}{" "}
-			{MESES[estado.desdeMes - 1]}
+			{nombreMes(estado.desdeMes, estado.anio)}
 		</span>
 	);
 }
@@ -166,13 +179,14 @@ function CoursesList({ cursos, hijos, parentId }: CoursesListProps) {
 				ownerName: string;
 			}[] = [];
 
-			if (cursos && cursos.length > 0) {
+			// Todos los cursos: un alumno puede tener uno en cada ciclo lectivo
+			cursos?.forEach((courseId) => {
 				toFetch.push({
 					alumnoId: parentId,
-					courseId: cursos[0],
+					courseId,
 					ownerName: "Vos",
 				});
-			}
+			});
 
 			hijos?.forEach((hijo) => {
 				hijo.cursos?.forEach((courseId: string) => {
@@ -193,18 +207,22 @@ function CoursesList({ cursos, hijos, parentId }: CoursesListProps) {
 			try {
 				const results = await Promise.all(
 					toFetch.map(async ({ alumnoId, courseId, ownerName }) => {
-						const [docSnap, cuotaEstado] = await Promise.all([
-							getDoc(doc(db, "Cursos", courseId)),
-							fetchCuotasEstado(alumnoId, courseId),
-						]);
-
+						const docSnap = await getDoc(doc(db, "Cursos", courseId));
 						if (!docSnap.exists()) return null;
+
+						const ciclo = cicloDelDoc(docSnap.data());
+						const cuotaEstado = await fetchCuotasEstado(alumnoId, courseId, ciclo);
+						// Un curso de un ciclo que ya terminó solo se muestra si quedó debiendo
+						if (ciclo < new Date().getFullYear() && cuotaEstado.tipo === "al-dia") {
+							return null;
+						}
 
 						return {
 							courseId,
 							courseData: {
-								id: docSnap.id,
 								...docSnap.data(),
+								id: docSnap.id,
+								ciclo,
 							} as CourseDetails,
 							ownerName,
 							cuotaEstado,
@@ -212,7 +230,20 @@ function CoursesList({ cursos, hijos, parentId }: CoursesListProps) {
 					}),
 				);
 
-				setRows(results.filter(Boolean) as CourseRow[]);
+				const filas = results.filter(Boolean) as CourseRow[];
+				// Con cursos de más de un ciclo, el nombre lleva el año
+				const variosCiclos = new Set(filas.map((f) => f.courseData.ciclo)).size > 1;
+				setRows(
+					variosCiclos
+						? filas.map((f) => ({
+								...f,
+								courseData: {
+									...f.courseData,
+									nombre: nombreConCiclo(f.courseData.nombre, f.courseData.ciclo),
+								},
+							}))
+						: filas,
+				);
 			} catch (error) {
 				console.error("Error al cargar los cursos:", error);
 			} finally {

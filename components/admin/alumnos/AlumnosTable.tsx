@@ -30,6 +30,9 @@ import {
 import { motion } from "framer-motion";
 import { collection, getDocs, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { cicloDelDoc } from "@/lib/ciclos";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
+import { useCiclo } from "@/lib/useCiclo";
 import UserInfoModal from "./UserInfoModal";
 import EditUserInfoModal from "./EditUserInfoModal";
 
@@ -224,6 +227,8 @@ export default function AlumnosTable({ newStudent }: AlumnosTableProps = {}) {
 	>({});
 
 	const [isLoading, setIsLoading] = useState(true);
+	// Los alumnos son los mismos en todos los ciclos; los cursos que se ven son los del ciclo
+	const ciclo = useCiclo();
 
 	const [searchTerm, setSearchTerm] = useState("");
 	const [courseFilter, setCourseFilter] = useState("Todos");
@@ -281,15 +286,21 @@ export default function AlumnosTable({ newStudent }: AlumnosTableProps = {}) {
 					getDocs(bajasQuery),
 				]);
 
+			// Solo los cursos del ciclo: los arrays `cursos` de los alumnos mezclan ciclos y
+			// acá se ven (y se filtran, editan o dan de baja) los de este
 			const cMap: CourseMap = {};
 			cursosSnap.forEach((d) => {
-				cMap[d.id] = d.data().nombre;
+				if (cicloDelDoc(d.data()) === ciclo) cMap[d.id] = d.data().nombre;
 			});
 			setCoursesMap(cMap);
+			const cursosDelCiclo = (cursos: string[] | undefined) =>
+				(cursos ?? []).filter((id) => id in cMap);
 
+			// Las etiquetas también son por ciclo: se ven y se filtran las de este
 			const eMap: EtiquetasMap = {};
 			etiquetasSnap.forEach((d) => {
 				const data = d.data();
+				if (!esEtiquetaDelCiclo(data, ciclo)) return;
 				eMap[d.id] = {
 					id: d.id,
 					nombre: data.nombre || d.id,
@@ -300,6 +311,8 @@ export default function AlumnosTable({ newStudent }: AlumnosTableProps = {}) {
 				};
 			});
 			setEtiquetasMap(eMap);
+			const etiquetasDelCiclo = (ids: string[] | undefined) =>
+				(ids ?? []).filter((id) => id in eMap);
 
 			const bajasMap: Record<string, string[]> = {};
 			bajasSnap.forEach((doc) => {
@@ -326,10 +339,10 @@ export default function AlumnosTable({ newStudent }: AlumnosTableProps = {}) {
 					telefono: data.telefono || "",
 					fechaNacimiento: data.fechaNacimiento || "",
 					edad: calcularEdad(data.fechaNacimiento),
-					cursos: data.cursos || [],
+					cursos: cursosDelCiclo(data.cursos),
 					tipo: "Titular",
 					isTutor: data.isTutor || false,
-					etiquetas: data.etiquetas || [],
+					etiquetas: etiquetasDelCiclo(data.etiquetas),
 				};
 			});
 
@@ -345,7 +358,7 @@ export default function AlumnosTable({ newStudent }: AlumnosTableProps = {}) {
 					telefono: "",
 					fechaNacimiento: data.fechaNacimiento || "",
 					edad: calcularEdad(data.fechaNacimiento),
-					cursos: data.cursos || [],
+					cursos: cursosDelCiclo(data.cursos),
 					tipo: "Menor",
 					isTutor: false,
 					nombreTutor:
@@ -355,7 +368,7 @@ export default function AlumnosTable({ newStudent }: AlumnosTableProps = {}) {
 					telefonoTutor: dt.telefono || "Sin teléfono",
 					emailTutor: dt.email || "",
 					dniTutor: dt.dni || "",
-					etiquetas: data.etiquetas || [],
+					etiquetas: etiquetasDelCiclo(data.etiquetas),
 				};
 			});
 

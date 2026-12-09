@@ -4,6 +4,9 @@ import { adminDb } from "@/lib/firebaseAdmin";
 import { FieldValue } from "firebase-admin/firestore";
 
 import { enviarCorreoInscripcion } from "@/lib/services/emailServices";
+import { cicloDelDoc, cursosDelCiclo } from "@/lib/ciclos";
+import { mesesCuotasIniciales } from "@/lib/cuotas";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
 
 const client = new MercadoPagoConfig({
 	accessToken: process.env.MP_ACCESS_TOKEN || "",
@@ -19,9 +22,64 @@ function calcularMontoPrimerMes(
 	return dia >= 15 ? cuota1a10 * 0.5 : cuota1a10;
 }
 
+/**
+ * Descuento de cuota por etiquetas: el de mayor % entre las etiquetas activas
+ * del alumno que son del ciclo del curso (mismo criterio que la función mensual).
+ */
+async function descuentoEtiquetasCuota(
+	coleccion: "Users" | "Hijos",
+	alumnoId: string,
+	ciclo: number,
+): Promise<{ porcentaje: number; detalle: string }[]> {
+	const alumnoSnap = await adminDb.collection(coleccion).doc(alumnoId).get();
+	const ids: string[] = (alumnoSnap.data()?.etiquetas ?? []).filter(
+		(x: unknown): x is string => typeof x === "string" && x.trim() !== "",
+	);
+	if (ids.length === 0) return [];
+
+	const snaps = await Promise.all(
+		ids.map((id) =>
+			adminDb.collection("EtiquetasDescuento").doc(id.trim()).get(),
+		),
+	);
+
+	let mejor = 0;
+	let nombre = "";
+	for (const snap of snaps) {
+		if (!snap.exists) continue;
+		const data = snap.data()!;
+		if (data.activa !== true) continue;
+		if (!esEtiquetaDelCiclo(data, ciclo)) continue;
+		const desc = Number(data.descuentoCuota) || 0;
+		if (desc > mejor) {
+			mejor = desc;
+			nombre = data.nombre || "Etiqueta Especial";
+		}
+	}
+	return mejor > 0 ? [{ porcentaje: mejor, detalle: nombre }] : [];
+}
+
+/** ¿Tiene algún curso del ciclo? (los arrays `cursos` mezclan cursos de todos los ciclos) */
+type TieneCursoDelCiclo = (cursos: string[] | undefined) => boolean;
+
+async function armarTieneCursoDelCiclo(ciclo: number): Promise<{
+	tieneCursoDelCiclo: TieneCursoDelCiclo;
+	cicloPorCurso: Map<string, number>;
+}> {
+	const snap = await adminDb.collection("Cursos").get();
+	const cicloPorCurso = new Map(snap.docs.map((d) => [d.id, cicloDelDoc(d.data())]));
+	return {
+		cicloPorCurso,
+		tieneCursoDelCiclo: (cursos) =>
+			cursosDelCiclo(cursos, cicloPorCurso, ciclo).length > 0,
+	};
+}
+
+/** El grupo familiar es por ciclo: cuenta a los miembros con algún curso del ciclo */
 async function detectarDescuentoGrupoFamiliar(
 	alumnoId: string,
 	tipoAlumno: "adulto" | "menor",
+	tieneCursoDelCiclo: TieneCursoDelCiclo,
 ): Promise<{ aplica: boolean; tutorId: string }> {
 	try {
 		let tutorId = alumnoId;
@@ -29,7 +87,7 @@ async function detectarDescuentoGrupoFamiliar(
 
 		if (tipoAlumno === "adulto") {
 			const userSnap = await adminDb.collection("Users").doc(alumnoId).get();
-			if (userSnap.exists && (userSnap.data()?.cursos ?? []).length > 0) {
+			if (userSnap.exists && tieneCursoDelCiclo(userSnap.data()?.cursos)) {
 				miembrosConCurso++;
 			}
 
@@ -39,7 +97,7 @@ async function detectarDescuentoGrupoFamiliar(
 				.get();
 
 			for (const h of hijosSnap.docs) {
-				if ((h.data().cursos ?? []).length > 0) miembrosConCurso++;
+				if (tieneCursoDelCiclo(h.data().cursos)) miembrosConCurso++;
 			}
 		} else {
 			const hijoSnap = await adminDb.collection("Hijos").doc(alumnoId).get();
@@ -48,7 +106,7 @@ async function detectarDescuentoGrupoFamiliar(
 			}
 
 			const tutorSnap = await adminDb.collection("Users").doc(tutorId).get();
-			if (tutorSnap.exists && (tutorSnap.data()?.cursos ?? []).length > 0) {
+			if (tutorSnap.exists && tieneCursoDelCiclo(tutorSnap.data()?.cursos)) {
 				miembrosConCurso++;
 			}
 
@@ -58,7 +116,7 @@ async function detectarDescuentoGrupoFamiliar(
 				.get();
 
 			for (const h of hijosSnap.docs) {
-				if ((h.data().cursos ?? []).length > 0) miembrosConCurso++;
+				if (tieneCursoDelCiclo(h.data().cursos)) miembrosConCurso++;
 			}
 		}
 
@@ -73,11 +131,16 @@ async function detectarDescuentoGrupoFamiliar(
 	}
 }
 
+/** Solo a los miembros con cursos del ciclo y solo en las cuotas de cursos del ciclo */
 async function aplicarDescuentoAlRestoDeLaFamilia(
 	alumnoId: string,
 	tipoAlumno: "adulto" | "menor",
 	tutorId: string,
+	ciclo: number,
+	tieneCursoDelCiclo: TieneCursoDelCiclo,
+	cicloPorCurso: Map<string, number>,
 ): Promise<void> {
+	const esDelCiclo = (cursoId: string) => cicloPorCurso.get(cursoId) === ciclo;
 	const hoy = new Date();
 	const mesActual = hoy.getMonth() + 1;
 	const anioActual = hoy.getFullYear();
@@ -91,11 +154,11 @@ async function aplicarDescuentoAlRestoDeLaFamilia(
 			.get();
 
 		for (const h of hijosSnap.docs) {
-			if ((h.data().cursos ?? []).length > 0) alumnoIdsGrupo.push(h.id);
+			if (tieneCursoDelCiclo(h.data().cursos)) alumnoIdsGrupo.push(h.id);
 		}
 	} else {
 		const tutorSnap = await adminDb.collection("Users").doc(tutorId).get();
-		if (tutorSnap.exists && (tutorSnap.data()?.cursos ?? []).length > 0) {
+		if (tutorSnap.exists && tieneCursoDelCiclo(tutorSnap.data()?.cursos)) {
 			alumnoIdsGrupo.push(tutorId);
 		}
 		const hijosSnap = await adminDb
@@ -104,7 +167,7 @@ async function aplicarDescuentoAlRestoDeLaFamilia(
 			.get();
 
 		for (const h of hijosSnap.docs) {
-			if (h.id !== alumnoId && (h.data().cursos ?? []).length > 0) {
+			if (h.id !== alumnoId && tieneCursoDelCiclo(h.data().cursos)) {
 				alumnoIdsGrupo.push(h.id);
 			}
 		}
@@ -125,7 +188,7 @@ async function aplicarDescuentoAlRestoDeLaFamilia(
 
 		for (const cuotaDoc of cuotaMesActualSnap.docs) {
 			const data = cuotaDoc.data();
-			if (!data.esPrimerMes) continue;
+			if (!data.esPrimerMes || !esDelCiclo(data.cursoId)) continue;
 
 			const descActuales = data.descuentos ?? [];
 			if (
@@ -155,6 +218,7 @@ async function aplicarDescuentoAlRestoDeLaFamilia(
 
 		for (const cuotaDoc of cuotasFuturasSnap.docs) {
 			const data = cuotaDoc.data();
+			if (!esDelCiclo(data.cursoId)) continue;
 
 			if (data.mes === mesActual && data.anio === anioActual) continue;
 
@@ -227,8 +291,17 @@ export async function POST(request: Request) {
 							return NextResponse.json({ success: true, skipped: true }, { status: 200 });
 						}
 
+						// El curso da el ciclo lectivo de la inscripción y, más abajo, los datos de las cuotas
+						const cursoSnap = await adminDb
+							.collection("Cursos")
+							.doc(metadata.curso_id)
+							.get();
+
+						const ciclo = cicloDelDoc(cursoSnap.data());
+
 						// ── 1. Guardar la inscripción ─────────────────────────────────
 						const nuevaInscripcion = {
+							ciclo,
 							alumnoDni: metadata.alumno_dni,
 							alumnoId: metadata.alumno_id,
 							alumnoNombre: metadata.alumno_nombre,
@@ -286,15 +359,37 @@ export async function POST(request: Request) {
 						const alumnoIdParaGrupo =
 							alumnoTipo === "adulto" ? metadata.user_id : metadata.alumno_id;
 
+						const { tieneCursoDelCiclo, cicloPorCurso } =
+							await armarTieneCursoDelCiclo(ciclo);
 						const { aplica: grupoFamiliarAplica, tutorId } =
 							await detectarDescuentoGrupoFamiliar(
 								alumnoIdParaGrupo,
 								alumnoTipo,
+								tieneCursoDelCiclo,
 							);
 
-						const descuentos = grupoFamiliarAplica
-							? [{ porcentaje: 10, detalle: "Grupo Familiar" }]
-							: [];
+						// ── 3b. Descuento por etiquetas (el mismo que aplica la función mensual)
+						let descuentosEtiqueta: { porcentaje: number; detalle: string }[] =
+							[];
+						try {
+							descuentosEtiqueta = await descuentoEtiquetasCuota(
+								alumnoTipo === "adulto" ? "Users" : "Hijos",
+								alumnoIdParaGrupo,
+								ciclo,
+							);
+						} catch (etiquetaError) {
+							console.error(
+								"❌ Error al leer las etiquetas del alumno:",
+								etiquetaError,
+							);
+						}
+
+						const descuentos = [
+							...(grupoFamiliarAplica
+								? [{ porcentaje: 10, detalle: "Grupo Familiar" }]
+								: []),
+							...descuentosEtiqueta,
+						];
 
 						if (grupoFamiliarAplica) {
 							console.log(
@@ -305,6 +400,9 @@ export async function POST(request: Request) {
 									alumnoIdParaGrupo,
 									alumnoTipo,
 									tutorId,
+									ciclo,
+									tieneCursoDelCiclo,
+									cicloPorCurso,
 								);
 							} catch (descuentoError) {
 								console.error(
@@ -316,11 +414,6 @@ export async function POST(request: Request) {
 
 						// ── 4. Crear cuotas ───────────────────────────────────────────
 						try {
-							const cursoSnap = await adminDb
-								.collection("Cursos")
-								.doc(metadata.curso_id)
-								.get();
-
 							if (!cursoSnap.exists) {
 								console.error(
 									`❌ No se encontró el curso ${metadata.curso_id} para crear la cuota.`,
@@ -330,10 +423,8 @@ export async function POST(request: Request) {
 								const cuota1a10: number = cursoData?.cuota1a10 ?? 0;
 								const cuota11enAdelante: number =
 									cursoData?.cuota11enAdelante ?? 0;
-								const finMes: number = cursoData?.finMes ?? 12;
 
 								const hoy = new Date();
-								const dia = hoy.getDate();
 								const montoPrimerMes = calcularMontoPrimerMes(hoy, cuota1a10);
 
 								const datosComunesAlumno = {
@@ -353,46 +444,38 @@ export async function POST(request: Request) {
 									descuentos,
 								};
 
-								// ── 4a. Cuota del mes actual (ID determinista para evitar duplicados)
-								const cuotaMes1Id = `CUOTA_${inscripcionId}_MES1`;
-								await adminDb.collection("Cuotas").doc(cuotaMes1Id).set({
-									...datosComunesAlumno,
-									mes: hoy.getMonth() + 1,
-									anio: hoy.getFullYear(),
-									esPrimerMes: true,
-									montoPrimerMes,
-									creadoEn: FieldValue.serverTimestamp(),
-									actualizadoEn: FieldValue.serverTimestamp(),
-								});
-								console.log(
-									`✅ PRIMERA CUOTA CREADA — ${metadata.alumno_nombre} | ${metadata.curso_nombre} | Monto: $${montoPrimerMes}${grupoFamiliarAplica ? " (con 10% Grupo Familiar)" : ""}`,
+								// Solo los meses que el curso cobra en su ciclo: el actual (primer mes)
+								// y, desde el día 20, el siguiente. Una inscripción anticipada (curso
+								// de un ciclo que todavía no cobra) no genera ninguna: las crea el cron.
+								// IDs deterministas para evitar duplicados.
+								const meses = mesesCuotasIniciales(
+									{
+										ciclo,
+										mesInicioCobro: cursoData?.mesInicioCobro,
+										inicioMes: cursoData?.inicioMes,
+										finMes: cursoData?.finMes,
+									},
+									hoy,
 								);
-
-								// ── 4b. Mes siguiente si dia >= 20 (ID determinista para evitar duplicados)
-								if (dia >= 20) {
-									const fechaSiguiente = new Date(
-										hoy.getFullYear(),
-										hoy.getMonth() + 1,
-										1,
+								if (meses.length === 0) {
+									console.log(
+										`ℹ️ Sin cuotas por ahora: el curso ${metadata.curso_id} es del ciclo ${ciclo} y todavía no cobra`,
 									);
-									const mesSiguiente = fechaSiguiente.getMonth() + 1;
-									const anioSiguiente = fechaSiguiente.getFullYear();
-
-									if (mesSiguiente <= finMes) {
-										const cuotaMes2Id = `CUOTA_${inscripcionId}_MES2`;
-										await adminDb.collection("Cuotas").doc(cuotaMes2Id).set({
-											...datosComunesAlumno,
-											mes: mesSiguiente,
-											anio: anioSiguiente,
-											esPrimerMes: false,
-											montoPrimerMes: null,
-											creadoEn: FieldValue.serverTimestamp(),
-											actualizadoEn: FieldValue.serverTimestamp(),
-										});
-										console.log(
-											`✅ CUOTA ADICIONAL CREADA — ${mesSiguiente}/${anioSiguiente} (inscripción post-CF)`,
-										);
-									}
+								}
+								for (const m of meses) {
+									const cuotaId = `CUOTA_${inscripcionId}_${m.esPrimerMes ? "MES1" : "MES2"}`;
+									await adminDb.collection("Cuotas").doc(cuotaId).set({
+										...datosComunesAlumno,
+										mes: m.mes,
+										anio: m.anio,
+										esPrimerMes: m.esPrimerMes,
+										montoPrimerMes: m.esPrimerMes ? montoPrimerMes : null,
+										creadoEn: FieldValue.serverTimestamp(),
+										actualizadoEn: FieldValue.serverTimestamp(),
+									});
+									console.log(
+										`✅ CUOTA CREADA — ${metadata.alumno_nombre} | ${metadata.curso_nombre} | ${m.mes}/${m.anio}${grupoFamiliarAplica ? " (con 10% Grupo Familiar)" : ""}`,
+									);
 								}
 							}
 						} catch (cuotaError) {

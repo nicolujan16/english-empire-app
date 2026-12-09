@@ -29,8 +29,13 @@ import {
 } from "firebase/firestore";
 import { ref, deleteObject } from "firebase/storage";
 import { db, storage } from "@/lib/firebaseConfig";
+import { cicloDelDoc } from "@/lib/ciclos";
+import { useCiclo } from "@/lib/useCiclo";
+import InscripcionWebCiclo from "@/components/admin/ciclos/InscripcionWebCiclo";
 
 export default function AdminCoursesPage() {
+	// Solo los cursos del ciclo del espacio en que se está (/ o /2027)
+	const ciclo = useCiclo();
 	const [courses, setCourses] = useState<AdminCourse[]>([]);
 	const [isLoading, setIsLoading] = useState(true);
 
@@ -57,6 +62,7 @@ export default function AdminCoursesPage() {
 				const coursesData: AdminCourse[] = [];
 				snapshot.forEach((doc) => {
 					const data = doc.data();
+					if (cicloDelDoc(data) !== ciclo) return;
 					coursesData.push({
 						id: doc.id,
 						nombre: data.nombre || "",
@@ -70,6 +76,10 @@ export default function AdminCoursesPage() {
 						active: data.active !== undefined ? data.active : true,
 						inicio: data.inicio,
 						fin: data.fin,
+						// Sin estos, al editar un curso la vigencia volvía a Marzo-Diciembre
+						inicioMes: data.inicioMes,
+						finMes: data.finMes,
+						ciclo: cicloDelDoc(data),
 						cuota1a10: data.cuota1a10 || 0,
 						cuota11enAdelante: data.cuota11enAdelante || 0,
 						mesInicioCobro: data.mesInicioCobro,
@@ -85,7 +95,7 @@ export default function AdminCoursesPage() {
 		);
 
 		return () => unsubscribe();
-	}, []);
+	}, [ciclo]);
 
 	// --- LÓGICA DE APERTURA DE MODALES ---
 	const handleAddNew = () => {
@@ -133,13 +143,13 @@ export default function AdminCoursesPage() {
 	return (
 		<div className="max-w-7xl mx-auto relative pb-20">
 			{/* Header */}
-			<div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-10">
+			<div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
 				<div>
 					<h1 className="text-3xl font-bold text-[#252d62] mb-2">
-						Gestión de Cursos
+						Gestión de Cursos · {ciclo}
 					</h1>
 					<p className="text-gray-500">
-						Administra los programas educativos y sus detalles.
+						Administra los programas educativos del ciclo lectivo {ciclo}.
 					</p>
 				</div>
 				<Button
@@ -150,6 +160,8 @@ export default function AdminCoursesPage() {
 					Nuevo Curso
 				</Button>
 			</div>
+
+			<InscripcionWebCiclo ciclo={ciclo} />
 
 			{/* Grid de Cursos */}
 			{isLoading ? (
@@ -248,7 +260,7 @@ export default function AdminCoursesPage() {
 
 					{courses.length === 0 && !isLoading && (
 						<div className="col-span-full py-12 text-center text-gray-500">
-							No hay cursos registrados.
+							Todavía no hay cursos del ciclo {ciclo}.
 						</div>
 					)}
 				</div>
@@ -259,6 +271,7 @@ export default function AdminCoursesPage() {
 				isOpen={isModalOpen}
 				onClose={() => setIsModalOpen(false)}
 				courseToEdit={courseToEdit}
+				ciclo={ciclo}
 			/>
 
 			{/* MODAL DE CONFIRMACIÓN DE BORRADO */}

@@ -6,11 +6,15 @@ import { CursoObject, StudentDetails } from "@/types";
 import { X, Tag } from "lucide-react";
 import { collection, query, where, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebaseConfig";
+import { CICLO_INICIAL } from "@/lib/ciclos";
+import { esEtiquetaDelCiclo } from "@/lib/etiquetas";
 
 // ─── Helper: descuento máximo de inscripción para un alumno ──────────────────
 
+/** Solo cuentan las etiquetas del ciclo del curso (lib/etiquetas.ts) */
 async function getMaxDescuentoInscripcion(
 	etiquetaIds: string[],
+	ciclo: number,
 ): Promise<{ porcentaje: number; nombre: string } | null> {
 	if (!etiquetaIds || etiquetaIds.length === 0) return null;
 
@@ -25,6 +29,7 @@ async function getMaxDescuentoInscripcion(
 
 		snap.docs.forEach((d) => {
 			if (!etiquetaIds.includes(d.id)) return;
+			if (!esEtiquetaDelCiclo(d.data(), ciclo)) return;
 			const pct: number = d.data().descuentoInscripcion ?? 0;
 			if (pct > maxPorcentaje) {
 				maxPorcentaje = pct;
@@ -97,7 +102,10 @@ export default function ConfirmInscription({
 					}
 				}
 
-				const resultado = await getMaxDescuentoInscripcion(etiquetaIds);
+				const resultado = await getMaxDescuentoInscripcion(
+					etiquetaIds,
+					curso.ciclo ?? CICLO_INICIAL,
+				);
 				setDescuento(resultado);
 			} catch (error) {
 				console.error("Error en fetchDescuento:", error);
@@ -108,7 +116,7 @@ export default function ConfirmInscription({
 		};
 
 		fetchDescuento();
-	}, [selectedStudentDNI, userData, user]);
+	}, [selectedStudentDNI, userData, user, curso.ciclo]);
 
 	const precioOriginal = curso.inscripcion;
 	const precioFinal = descuento

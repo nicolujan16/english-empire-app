@@ -21,6 +21,7 @@ import {
 	Repeat,
 	RotateCw,
 	FilePen,
+	Share2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatPesos } from "@/lib/asistencia/dinero";
@@ -118,6 +119,7 @@ export default function TarjetaRecibo({
 	onGuardarImagen,
 	onVerDetalle,
 	onEditar,
+	onCompartir,
 }: {
 	periodo: string;
 	liquidacion: Liquidacion;
@@ -131,6 +133,8 @@ export default function TarjetaRecibo({
 	onVerDetalle: () => void;
 	/** Abre el editor del recibo (se puede editar antes o después de generarlo) */
 	onEditar: () => void;
+	/** Compartir por WhatsApp o email: solo si está generado, al día y con imagen */
+	onCompartir: () => void;
 }) {
 	const edicion = recibo?.edicion ?? null;
 	const [verClases, setVerClases] = useState(false);
@@ -139,6 +143,7 @@ export default function TarjetaRecibo({
 	const faltaImagen =
 		!!recibo && estado === "generado" && recibo.imagenVersion !== recibo.version;
 	const BadgeIcono = badge.icono;
+	const sePuedeCompartir = !!recibo && estado === "generado" && !faltaImagen;
 
 	return (
 		<div
@@ -234,6 +239,23 @@ export default function TarjetaRecibo({
 							<FilaReemplazos reemplazos={l.reemplazos} tipo="recibio" />
 						</>
 					)}
+					{l.particulares.length > 0 && (
+						<Fila label="Clases particulares">
+							<span
+								title={l.particulares
+									.map(
+										(p) =>
+											`${fechaConDia(p.fecha)} · ${p.horaInicio}–${p.horaFin}${p.detalle ? ` · ${p.detalle}` : ""}: ${formatPesos(p.monto)}`,
+									)
+									.join("\n")}
+							>
+								+ {formatPesos(l.particulares.reduce((acc, p) => acc + p.monto, 0))}
+								<span className="block text-xs font-normal text-gray-400">
+									{l.particulares.length} clase{l.particulares.length === 1 ? "" : "s"}
+								</span>
+							</span>
+						</Fila>
+					)}
 				</dl>
 
 				<div className="pt-3 border-t border-dashed border-gray-200 flex items-baseline justify-between gap-3">
@@ -324,6 +346,12 @@ export default function TarjetaRecibo({
 						Generado
 						{recibo.generadoEn ? ` el ${fechaHoraCorta(recibo.generadoEn)}` : ""} ·
 						versión {recibo.version}
+						{recibo.enviadoA && (
+							<span className="block">
+								Enviado por email a {recibo.enviadoA}
+								{recibo.enviadoEn ? ` el ${fechaHoraCorta(recibo.enviadoEn)}` : ""}
+							</span>
+						)}
 					</p>
 				)}
 				{faltaImagen && (
@@ -346,10 +374,20 @@ export default function TarjetaRecibo({
 					variant="ghost"
 					onClick={onEditar}
 					disabled={generando}
-					className="col-span-2 text-[#252d62] hover:bg-indigo-50 font-bold rounded-xl flex items-center justify-center gap-2"
+					className={`${sePuedeCompartir ? "" : "col-span-2"} text-[#252d62] hover:bg-indigo-50 font-bold rounded-xl flex items-center justify-center gap-2`}
 				>
-					<FilePen className="w-4 h-4" /> {edicion ? "Editar recibo (editado)" : "Editar recibo"}
+					<FilePen className="w-4 h-4" /> {edicion ? "Editar (editado)" : "Editar recibo"}
 				</Button>
+				{sePuedeCompartir && (
+					<Button
+						variant="ghost"
+						onClick={onCompartir}
+						disabled={generando}
+						className="text-green-700 hover:bg-green-50 font-bold rounded-xl flex items-center justify-center gap-2"
+					>
+						<Share2 className="w-4 h-4" /> Compartir
+					</Button>
+				)}
 				<Button
 					variant="outline"
 					onClick={onVerDetalle}

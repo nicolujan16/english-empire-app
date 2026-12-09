@@ -4,10 +4,10 @@
  * Recibos del mes: vista previa de todos y generación de a una persona.
  * El mes viene de la URL (/recibos?periodo=YYYY-MM).
  */
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { rutasAsistencia } from "@/lib/asistencia/rutas";
+import { useRutasAsistencia } from "@/lib/asistencia/rutas";
 import { periodoDesde, useConfiguracion } from "@/lib/asistencia/useConfiguracion";
 import { motion } from "framer-motion";
 import {
@@ -18,6 +18,7 @@ import {
 	ChevronRight,
 	DollarSign,
 	FileCheck2,
+	FilePlus2,
 	Loader2,
 	RotateCw,
 	Users,
@@ -36,11 +37,15 @@ import {
 import {
 	impresoDesdeLiquidacion,
 	impresoDesdeRecibo,
+	impresoDesdeReciboManual,
 } from "@/lib/asistencia/reciboImpreso";
 import {
 	generarRecibo,
 	guardarImagenRecibo,
+	guardarImagenReciboManual,
+	guardarReciboManual,
 	leerImagenRecibo,
+	suscribirRecibosManuales,
 } from "@/lib/asistencia/repositorioCalendario";
 import {
 	periodoActual,
@@ -49,15 +54,21 @@ import {
 } from "@/lib/asistencia/useDatosDelMes";
 import {
 	totalDelRecibo,
+	type DatosReciboManual,
 	type EdicionRecibo,
 	type Recibo,
+	type ReciboManual,
 	type Rol,
 } from "@/lib/asistencia/tipos";
 import { ModalFormulario } from "@/components/admin/asistencia-personal/carga/ui";
 import { capturarRecibo } from "./capturarRecibo";
 import ModalDetalleRecibo, { type ImagenDetalle } from "./ModalDetalleRecibo";
+import ModalCompartirRecibo from "./ModalCompartirRecibo";
 import ModalEditarRecibo from "./ModalEditarRecibo";
+import ModalReciboManual from "./ModalReciboManual";
+import ProximoNumeroRecibo from "./ProximoNumeroRecibo";
 import TarjetaRecibo from "./TarjetaRecibo";
+import TarjetaReciboManual from "./TarjetaReciboManual";
 
 function Kpi({
 	label,
@@ -92,6 +103,7 @@ function Kpi({
 
 export default function Recibos() {
 	const router = useRouter();
+	const rutasAsistencia = useRutasAsistencia();
 	const searchParams = useSearchParams();
 	const { fechaInicio, periodoMinimo } = useConfiguracion();
 	// Los recibos arrancan en el mes de inicio del registro: nunca antes
@@ -111,7 +123,34 @@ export default function Recibos() {
 		errorPendientes,
 	} = useDatosDelMes(periodo, { esDirector: true, fechaInicio }); // la página solo la abre el director
 
-	const [filtro, setFiltro] = useState<"todos" | Rol>("todos");
+	// Recibos manuales del mes (otras personas: community manager, limpieza...)
+	const [manualesDe, setManualesDe] = useState<{
+		periodo: string;
+		lista: ReciboManual[];
+	} | null>(null);
+	const [errorManuales, setErrorManuales] = useState<string | null>(null);
+	useEffect(() => {
+		setErrorManuales(null);
+		return suscribirRecibosManuales(
+			periodo,
+			(lista) => setManualesDe({ periodo, lista }),
+			(e) => setErrorManuales(mensajeDeError(e)),
+		);
+	}, [periodo]);
+	// Mientras llegan los del mes nuevo no se muestran los del anterior
+	const manuales = useMemo(
+		() => (manualesDe?.periodo === periodo ? manualesDe.lista : []),
+		[manualesDe, periodo],
+	);
+	/** El recibo manual que se está cargando: "nuevo" o uno para editar */
+	const [manualAbierto, setManualAbierto] = useState<ReciboManual | "nuevo" | null>(null);
+	const [detalleManual, setDetalleManual] = useState<ReciboManual | null>(null);
+
+	const [compartiendo, setCompartiendo] = useState<React.ComponentProps<
+		typeof ModalCompartirRecibo
+	> | null>(null);
+
+	const [filtro, setFiltro] = useState<"todos" | Rol | "otros">("todos");
 	const [generando, setGenerando] = useState<Set<string>>(new Set());
 	const [errores, setErrores] = useState<Record<string, string>>({});
 	const [detalle, setDetalle] = useState<Liquidacion | null>(null);
@@ -139,15 +178,18 @@ export default function Recibos() {
 		const lista = [...estados.values()];
 		return {
 			// Si un recibo fue editado a mano, cuenta lo que dice el recibo
-			aPagar: liquidaciones.reduce((acc, l) => {
-				const r = recibos.get(l.personalId);
-				return acc + (r?.edicion ? totalDelRecibo(r) : l.totalAPagar);
-			}, 0),
-			generados: lista.filter((e) => e === "generado").length,
+			aPagar:
+				liquidaciones.reduce((acc, l) => {
+					const r = recibos.get(l.personalId);
+					return acc + (r?.edicion ? totalDelRecibo(r) : l.totalAPagar);
+				}, 0) + manuales.reduce((acc, r) => acc + r.total, 0),
+			// Los manuales siempre están generados
+			generados: lista.filter((e) => e === "generado").length + manuales.length,
 			desactualizados: lista.filter((e) => e === "desactualizado").length,
 			sinGenerar: lista.filter((e) => e === "sin_generar").length,
+			recibos: liquidaciones.length + manuales.length,
 		};
-	}, [liquidaciones, estados, recibos]);
+	}, [liquidaciones, estados, recibos, manuales]);
 
 	const revision = datos ? contarARevisar(datos, hoy) : null;
 	const faltantes = useMemo(
@@ -156,6 +198,12 @@ export default function Recibos() {
 	);
 
 	const visibles = liquidaciones.filter((l) => filtro === "todos" || l.rol === filtro);
+	const manualesVisibles = filtro === "todos" || filtro === "otros" ? manuales : [];
+	const cantidadVisibles = visibles.length + manualesVisibles.length;
+	const totalVisibles =
+		visibles.reduce((a, l) => a + l.totalAPagar, 0) +
+		manualesVisibles.reduce((a, r) => a + r.total, 0);
+	const categoriasUsadas = [...new Set(manuales.map((r) => r.categoria))];
 
 	/** Corre una acción sobre el recibo de una persona, con su spinner y su error */
 	const conEstado = async (personalId: string, accion: () => Promise<void>) => {
@@ -207,6 +255,68 @@ export default function Recibos() {
 	const reintentarImagen = (recibo: Recibo) =>
 		conEstado(recibo.personalId, () => guardarImagen(recibo));
 
+	const guardarImagenManual = async (recibo: ReciboManual) => {
+		const imagen = await capturarRecibo(impresoDesdeReciboManual(recibo));
+		await guardarImagenReciboManual(recibo, imagen);
+	};
+
+	/**
+	 * Guarda un recibo manual (nuevo o editado) y después su imagen. Si falla solo la
+	 * imagen, el error queda en la tarjeta y se reintenta desde ahí: el modal no debe
+	 * reintentar, porque crearía otro recibo con otro número.
+	 */
+	const guardarManual = async (datos: DatosReciboManual, existente: ReciboManual | null) => {
+		const recibo = await guardarReciboManual(periodo, datos, existente?.id ?? null);
+		void conEstado(recibo.id, () => guardarImagenManual(recibo));
+	};
+
+	const cerrarCompartir = () => setCompartiendo(null);
+
+	/** Recibo de secretaria o profesora: email y teléfono de su ficha de personal */
+	const compartir = (recibo: Recibo) => {
+		const persona = personaDe(recibo.personalId);
+		setCompartiendo({
+			reciboId: recibo.id,
+			numeroTexto: recibo.numeroTexto ?? "",
+			nombreRecibo: recibo.edicion?.nombreRecibo ?? (recibo.nombreRecibo || recibo.nombre),
+			periodo: recibo.periodo,
+			emailInicial: recibo.enviadoA ?? recibo.email ?? persona?.email ?? "",
+			telefonoInicial: persona?.telefono ?? "",
+			enviadoA: recibo.enviadoA,
+			enviadoEn: recibo.enviadoEn,
+			onCerrar: cerrarCompartir,
+		});
+	};
+
+	/** Recibo manual: el email al que se mandó este u otro recibo de la misma persona */
+	const compartirManual = (r: ReciboManual) =>
+		setCompartiendo({
+			reciboId: r.id,
+			numeroTexto: r.numeroTexto ?? "",
+			nombreRecibo: r.nombreRecibo,
+			periodo: r.periodo,
+			emailInicial:
+				r.enviadoA ??
+				manuales.find((m) => m.nombreRecibo === r.nombreRecibo && m.enviadoA)?.enviadoA ??
+				"",
+			telefonoInicial: "",
+			enviadoA: r.enviadoA,
+			enviadoEn: r.enviadoEn,
+			onCerrar: cerrarCompartir,
+		});
+
+	const cargarDetalleManual = async (r: ReciboManual): Promise<ImagenDetalle> => {
+		if (r.imagenVersion === r.version) {
+			const guardada = await leerImagenRecibo(r.id);
+			if (guardada) return { imagen: guardada.imagen, guardada: true };
+		}
+		return {
+			imagen: await capturarRecibo(impresoDesdeReciboManual(r)),
+			guardada: true, // los datos y el número ya están guardados
+			aviso: "Falta guardar la imagen de este recibo: esto se armó con los datos guardados. Tocá “Guardar imagen” en la tarjeta.",
+		};
+	};
+
 	/** Imagen guardada si está al día; si no, vista previa armada en el momento */
 	const cargarDetalle = async (l: Liquidacion): Promise<ImagenDetalle> => {
 		const recibo = recibos.get(l.personalId);
@@ -255,6 +365,13 @@ export default function Recibos() {
 				</div>
 
 				<div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+					<Button
+						onClick={() => setManualAbierto("nuevo")}
+						className="bg-[#252d62] hover:bg-[#1a2046] text-white font-bold rounded-xl"
+						title="Recibo para alguien que no es secretaria ni profesora (community manager, limpieza...)"
+					>
+						<FilePlus2 className="w-4 h-4 mr-1" /> Nuevo recibo manual
+					</Button>
 					<Button
 						asChild
 						variant="ghost"
@@ -347,6 +464,14 @@ export default function Recibos() {
 					</div>
 				</div>
 			)}
+			{errorManuales && !error && (
+				<div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2">
+					<AlertCircle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
+					<p className="text-xs text-red-700">
+						No se pudieron cargar los recibos manuales. {errorManuales}
+					</p>
+				</div>
+			)}
 			{errorPendientes && !error && (
 				<div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2">
 					<AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
@@ -369,13 +494,13 @@ export default function Recibos() {
 							<Kpi
 								label="Total a pagar"
 								value={formatPesos(totales.aPagar)}
-								hint={`${liquidaciones.length} persona${liquidaciones.length === 1 ? "" : "s"}`}
+								hint={`${totales.recibos} recibo${totales.recibos === 1 ? "" : "s"}`}
 								icono={DollarSign}
 								iconBox="bg-[#252d62]/10 text-[#252d62]"
 							/>
 							<Kpi
 								label="Generados"
-								value={`${totales.generados} / ${liquidaciones.length}`}
+								value={`${totales.generados} / ${totales.recibos}`}
 								hint="Recibos al día"
 								icono={FileCheck2}
 								iconBox="bg-green-50 text-green-600"
@@ -405,6 +530,8 @@ export default function Recibos() {
 							/>
 						</div>
 
+						<ProximoNumeroRecibo />
+
 						{/* Filtro */}
 						<div className="bg-white rounded-xl border border-gray-100 shadow-sm p-4 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
 							<Segmentado
@@ -413,27 +540,36 @@ export default function Recibos() {
 										["todos", "Todos"],
 										["secretaria", "Secretarias"],
 										["profesora", "Profesoras"],
+										["otros", "Otros"],
 									] as const
 								}
 								valor={filtro}
 								onChange={setFiltro}
 							/>
 							<p className="text-sm text-gray-500">
-								{visibles.length} recibo{visibles.length === 1 ? "" : "s"} ·{" "}
+								{cantidadVisibles} recibo{cantidadVisibles === 1 ? "" : "s"} ·{" "}
 								<span className="font-bold text-[#252d62]">
-									{formatPesos(visibles.reduce((a, l) => a + l.totalAPagar, 0))}
+									{formatPesos(totalVisibles)}
 								</span>
 							</p>
 						</div>
 
 						{/* Vista previa */}
-						{visibles.length === 0 ? (
+						{cantidadVisibles === 0 ? (
 							<div className="bg-white rounded-xl border border-gray-100 shadow-sm">
-								<Vacio
-									icono={Users}
-									titulo="No hay recibos para este mes"
-									texto="Aparecen las personas activas y las que tuvieron actividad en el mes."
-								/>
+								{filtro === "otros" ? (
+									<Vacio
+										icono={FilePlus2}
+										titulo="No hay recibos manuales este mes"
+										texto="Para alguien que no es secretaria ni profesora, usá “Nuevo recibo manual”."
+									/>
+								) : (
+									<Vacio
+										icono={Users}
+										titulo="No hay recibos para este mes"
+										texto="Aparecen las personas activas y las que tuvieron actividad en el mes."
+									/>
+								)}
 							</div>
 						) : (
 							<div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-start">
@@ -458,6 +594,30 @@ export default function Recibos() {
 											}}
 											onVerDetalle={() => setDetalle(l)}
 											onEditar={() => setEditando(l)}
+											onCompartir={() => {
+												const r = recibos.get(l.personalId);
+												if (r) compartir(r);
+											}}
+										/>
+									</motion.div>
+								))}
+								{manualesVisibles.map((r, idx) => (
+									<motion.div
+										key={r.id}
+										initial={{ opacity: 0, y: 10 }}
+										animate={{ opacity: 1, y: 0 }}
+										transition={{ delay: Math.min(visibles.length + idx, 9) * 0.05 }}
+									>
+										<TarjetaReciboManual
+											recibo={r}
+											generando={generando.has(r.id)}
+											error={errores[r.id]}
+											onGuardarImagen={() =>
+												conEstado(r.id, () => guardarImagenManual(r))
+											}
+											onVerDetalle={() => setDetalleManual(r)}
+											onEditar={() => setManualAbierto(r)}
+											onCompartir={() => compartirManual(r)}
 										/>
 									</motion.div>
 								))}
@@ -476,6 +636,31 @@ export default function Recibos() {
 					hoy={hoy}
 					onGuardar={(edicion) => guardarEdicion(editando, edicion)}
 					onCerrar={() => setEditando(null)}
+				/>
+			)}
+
+			{manualAbierto && (
+				<ModalReciboManual
+					key={manualAbierto === "nuevo" ? "nuevo" : manualAbierto.id}
+					periodo={manualAbierto === "nuevo" ? periodo : manualAbierto.periodo}
+					recibo={manualAbierto === "nuevo" ? undefined : manualAbierto}
+					categoriasUsadas={categoriasUsadas}
+					hoy={hoy}
+					onGuardar={(datos) =>
+						guardarManual(datos, manualAbierto === "nuevo" ? null : manualAbierto)
+					}
+					onCerrar={() => setManualAbierto(null)}
+				/>
+			)}
+			{compartiendo && <ModalCompartirRecibo key={compartiendo.reciboId} {...compartiendo} />}
+			{detalleManual && (
+				<ModalDetalleRecibo
+					key={`${detalleManual.id}-${detalleManual.version}`}
+					titulo={`Recibo N° ${detalleManual.numeroTexto ?? "—"}`}
+					subtitulo={`${detalleManual.nombreRecibo} · ${detalleManual.categoria} · ${nombrePeriodo(detalleManual.periodo)}`}
+					nombreArchivo={`Recibo ${detalleManual.numeroTexto?.replace("/", "-") ?? detalleManual.periodo} - ${detalleManual.nombreRecibo}.jpg`}
+					cargar={() => cargarDetalleManual(detalleManual)}
+					onCerrar={() => setDetalleManual(null)}
 				/>
 			)}
 

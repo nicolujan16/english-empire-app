@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertCircle, AlertTriangle } from "lucide-react";
 import CalendarioAsistencia, {
@@ -8,14 +9,17 @@ import CalendarioAsistencia, {
 	type MontoEmpleado,
 } from "@/components/admin/asistencia-personal/CalendarioAsistencia";
 import AvisoPreciosFaltantes from "@/components/admin/asistencia-personal/AvisoPreciosFaltantes";
+import ModalAgregarClase from "@/components/admin/asistencia-personal/calendario/ModalAgregarClase";
+import ModalAgregarJornada from "@/components/admin/asistencia-personal/calendario/ModalAgregarJornada";
 import ModalClase from "@/components/admin/asistencia-personal/calendario/ModalClase";
+import ModalEditarParticular from "@/components/admin/asistencia-personal/calendario/ModalEditarParticular";
 import { estadoRecibo, preciosFaltantes } from "@/lib/asistencia/liquidacion";
 import { usePermisosAsistencia } from "@/lib/asistencia/permisos";
 import { repositorioFirestore } from "@/lib/asistencia/repositorio";
 import { repositorioConConfirmacion, usuarioActual } from "@/lib/asistencia/solicitudes";
-import { nombreCompleto } from "@/lib/asistencia/tipos";
+import { nombreCompleto, type ClaseParticular } from "@/lib/asistencia/tipos";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { rutasAsistencia } from "@/lib/asistencia/rutas";
+import { useRutasAsistencia } from "@/lib/asistencia/rutas";
 import { periodoDesde, useConfiguracion } from "@/lib/asistencia/useConfiguracion";
 import {
 	periodoActual,
@@ -27,6 +31,7 @@ export default function CalendarioPagina() {
 	const { esDirector, verMontos } = usePermisosAsistencia();
 	const { fechaInicio, periodoMinimo } = useConfiguracion();
 	const router = useRouter();
+	const rutasAsistencia = useRutasAsistencia();
 	const searchParams = useSearchParams();
 	// Si se vuelve desde /recibos?periodo=…, el calendario abre en ese mes
 	const [periodoElegido, setPeriodo] = useState(
@@ -45,8 +50,13 @@ export default function CalendarioPagina() {
 		cargando,
 		error,
 		errorPendientes,
+		feriadosHabilitados,
 	} = useDatosDelMes(periodo, { esDirector, fechaInicio });
 	const [claseAbierta, setClaseAbierta] = useState<ClaseCalendario | null>(null);
+	// "Agregar jornada" / "Agregar clase" del panel de un día, y la particular que se edita
+	const [agregarJornadaEn, setAgregarJornadaEn] = useState<string | null>(null);
+	const [agregarClaseEn, setAgregarClaseEn] = useState<string | null>(null);
+	const [particularAbierta, setParticularAbierta] = useState<ClaseParticular | null>(null);
 
 	// Las secretarias no cargan clases directo: mandan un pedido que confirma el director
 	const { adminData } = useAdminAuth();
@@ -90,7 +100,7 @@ export default function CalendarioPagina() {
 
 	return (
 		<>
-			{(error || errorPendientes || hayFaltantes) && (
+			{(error || errorPendientes || hayFaltantes || !feriadosHabilitados) && (
 				<div className="max-w-7xl mx-auto px-6 pt-6 space-y-3">
 					{error && (
 						<div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2">
@@ -117,6 +127,31 @@ export default function CalendarioPagina() {
 						</div>
 					)}
 					{verMontos && <AvisoPreciosFaltantes faltantes={faltantes} />}
+					{/* Año cuyos feriados el director todavía no generó: no se marcan en el calendario */}
+					{!feriadosHabilitados && (
+						<div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2">
+							<AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+							<div>
+								<p className="text-sm font-bold text-amber-800">
+									Los feriados {periodo.slice(0, 4)} todavía no están generados
+								</p>
+								<p className="text-xs text-amber-700">
+									Este mes no tiene en cuenta los feriados nacionales ni los de La
+									Rioja: las clases de esos días cuentan normal.{" "}
+									{esDirector ? (
+										<Link
+											href={rutasAsistencia.carga("feriados")}
+											className="font-bold underline"
+										>
+											Generalos en Feriados
+										</Link>
+									) : (
+										"Avisale al director para que los genere."
+									)}
+								</p>
+							</div>
+						</div>
+					)}
 				</div>
 			)}
 
@@ -137,7 +172,40 @@ export default function CalendarioPagina() {
 					verMontos ? () => router.push(rutasAsistencia.recibos(periodo)) : undefined
 				}
 				onEditarClase={setClaseAbierta}
+				particulares={datos?.particulares ?? []}
+				onAgregarJornada={setAgregarJornadaEn}
+				onAgregarClase={setAgregarClaseEn}
+				onEditarParticular={esDirector ? setParticularAbierta : undefined}
 			/>
+
+			{agregarJornadaEn && personal && (
+				<ModalAgregarJornada
+					key={agregarJornadaEn}
+					fecha={agregarJornadaEn}
+					personal={personal}
+					repo={repoClases}
+					onCerrar={() => setAgregarJornadaEn(null)}
+				/>
+			)}
+			{agregarClaseEn && personal && cursos && (
+				<ModalAgregarClase
+					key={agregarClaseEn}
+					fecha={agregarClaseEn}
+					personal={personal}
+					cursos={cursos}
+					repo={repoClases}
+					permitirParticular={esDirector}
+					onCerrar={() => setAgregarClaseEn(null)}
+				/>
+			)}
+			{particularAbierta && personal && (
+				<ModalEditarParticular
+					key={particularAbierta.id}
+					clase={particularAbierta}
+					personal={personal}
+					onCerrar={() => setParticularAbierta(null)}
+				/>
+			)}
 
 			{claseAbierta && personal && cursos && (
 				<ModalClase

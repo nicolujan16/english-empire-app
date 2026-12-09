@@ -72,15 +72,12 @@ export async function leerDatos(desde: string, hasta: string) {
 			]),
 		),
 	);
-	const anio = Number(hoy.slice(0, 4));
 	const cursos = cursosSnap.docs.flatMap((s) => {
 		const d = s.data();
 		if ((d.active ?? d.activo) === false) return [];
-		const vigente = [anio, anio - 1].some((a) => {
-			const v = vigenciaDelCurso(d, a);
-			return v.fechaInicio <= hoy && hoy <= v.fechaFin;
-		});
-		if (!vigente) return [];
+		// Vigencia por meses, en el año del ciclo lectivo del curso
+		const v = vigenciaDelCurso(d);
+		if (hoy < v.fechaInicio || v.fechaFin < hoy) return [];
 		const delCurso = titulares.get(s.id) ?? [];
 		return [
 			{
