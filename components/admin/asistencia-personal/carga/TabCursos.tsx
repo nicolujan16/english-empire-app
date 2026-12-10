@@ -8,10 +8,12 @@
  * - Profesoras: es la misma asignación que Configuración → Gestionar profesores
  *   (`Teachers.cursosAsignados`), y los días que da cada una (`Teachers.diasAsignados`):
  *   las titulares de cada clase son las de ese día (ver titulares.ts).
- * - Alumnos: salen de los inscriptos (Users + Hijos), con opción de corregirlos.
+ * - Alumnos: no se cargan. Son los que tienen cuota del curso (pendiente o pagada) en
+ *   cada mes (alumnosDelMes.ts): las tarjetas muestran los del mes actual y el
+ *   estimado, los del mes elegido.
  * - Monto fijo y porcentaje de cada profesora (`CursosLiquidacion`).
  */
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import {
@@ -43,6 +45,7 @@ import {
 	sumaPorcentajes,
 } from "@/lib/asistencia/pagoCursos";
 import { formatPesos } from "@/lib/asistencia/dinero";
+import { conAlumnosDelMes, type AlumnosPorCurso } from "@/lib/asistencia/alumnosDelMes";
 import { diasSinTitular, faltaRepartirDias } from "@/lib/asistencia/titulares";
 import type { RepositorioCarga } from "@/lib/asistencia/repositorio";
 import {
@@ -54,7 +57,6 @@ import {
 } from "@/lib/asistencia/tipos";
 import {
 	Campo,
-	Interruptor,
 	ModalFormulario,
 	Vacio,
 	inputClase,
@@ -111,11 +113,6 @@ const validar = (
 			};
 	}
 	// Precios: opcionales (si faltan, el recibo lo avisa), pero si están tienen que ser válidos
-	if (
-		f.cantidadAlumnosManual !== null &&
-		(!Number.isInteger(f.cantidadAlumnosManual) || f.cantidadAlumnosManual < 0)
-	)
-		return precios("La cantidad de alumnos tiene que ser un número entero.");
 	if (f.montoFijo !== null && (!Number.isFinite(f.montoFijo) || f.montoFijo < 0))
 		return precios("El monto fijo tiene que ser un número positivo.");
 	for (const id of f.profesoraIds) {
@@ -126,14 +123,33 @@ const validar = (
 	return null;
 };
 
-/** Texto de alumnos de la tarjeta: los que se usan y de dónde salen */
-const textoAlumnos = (c: Curso) => {
-	const n = c.cantidadAlumnos;
-	const base = n === null ? "Sin alumnos" : `${n} alumno${n === 1 ? "" : "s"}`;
-	if (c.alumnosCorregidos)
-		return `${base} (corregido${c.alumnosInscriptos !== null ? ` · ${c.alumnosInscriptos} inscriptos` : ""})`;
-	return n === null ? base : `${base} inscriptos`;
-};
+/** "12 alumnos en diciembre 2026" (los que tienen cuota ese mes) */
+const textoAlumnos = (n: number | null, periodo: string) =>
+	n === null
+		? "Contando alumnos…"
+		: `${n} alumno${n === 1 ? "" : "s"} en ${nombrePeriodo(periodo).toLowerCase()}`;
+
+/**
+ * Alumnos por curso de un mes (de las cuotas); null mientras se cuentan o si no se
+ * pudo (los montos no se muestran, como si faltara un dato). periodo null = no consulta.
+ */
+function useAlumnosDelMes(
+	repo: RepositorioCarga,
+	periodo: string | null,
+): AlumnosPorCurso | null {
+	const [alumnos, setAlumnos] = useState<{ periodo: string; porCurso: AlumnosPorCurso } | null>(
+		null,
+	);
+	useEffect(() => {
+		if (!periodo) return;
+		return repo.suscribirAlumnosDelMes(
+			periodo,
+			(porCurso) => setAlumnos({ periodo, porCurso }),
+			() => setAlumnos(null),
+		);
+	}, [repo, periodo]);
+	return periodo && alumnos?.periodo === periodo ? alumnos.porCurso : null;
+}
 
 export default function TabCursos({
 	cursos,
@@ -154,7 +170,6 @@ export default function TabCursos({
 
 	const [editando, setEditando] = useState<Curso | null>(null);
 	const [form, setForm] = useState<LiquidacionCursoInput | null>(null);
-	const [corregirAlumnos, setCorregirAlumnos] = useState(false);
 	const [seccion, setSeccion] = useState<Seccion>("profesoras");
 	const [mesEstimado, setMesEstimado] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -166,9 +181,14 @@ export default function TabCursos({
 		[personal],
 	);
 
+	// Las tarjetas muestran los alumnos (y el pago) del mes actual
+	const mesActual = fechaAR(new Date()).slice(0, 7);
+	const alumnosHoy = useAlumnosDelMes(repo, mesActual);
+
 	const filtrados = useMemo(() => {
 		const q = busqueda.trim().toLowerCase();
-		return cursos.filter(
+		const lista = alumnosHoy ? conAlumnosDelMes(cursos, alumnosHoy) : cursos;
+		return lista.filter(
 			(c) =>
 				c.ciclo === ciclo &&
 				(verInactivos || c.activo) &&
@@ -176,7 +196,7 @@ export default function TabCursos({
 					c.nombre.toLowerCase().includes(q) ||
 					c.profesoraNombres.some((n) => n.toLowerCase().includes(q))),
 		);
-	}, [cursos, busqueda, verInactivos, ciclo]);
+	}, [cursos, alumnosHoy, busqueda, verInactivos, ciclo]);
 
 	const abrirEdicion = (c: Curso) => {
 		setEditando(c);
@@ -186,11 +206,9 @@ export default function TabCursos({
 			diasPorProfesora: Object.fromEntries(
 				c.profesoraIds.map((id) => [id, [...(c.diasPorProfesora[id] ?? c.diasDeClase)]]),
 			),
-			cantidadAlumnosManual: c.alumnosCorregidos ? c.cantidadAlumnos : null,
 			montoFijo: c.montoFijo,
 			porcentajes: { ...c.porcentajes },
 		});
-		setCorregirAlumnos(c.alumnosCorregidos);
 		setSeccion("profesoras");
 		setMesEstimado(null);
 		setError(null);
@@ -239,6 +257,18 @@ export default function TabCursos({
 			return { ...f, porcentajes };
 		});
 
+	// Mes del estimado: el elegido, o el actual si está en la vigencia, o el primero
+	const meses = editando ? mesesDeVigencia(editando) : [];
+	const mes =
+		mesEstimado && meses.includes(mesEstimado)
+			? mesEstimado
+			: meses.includes(mesActual)
+				? mesActual
+				: (meses[0] ?? mesActual);
+	// Alumnos del mes del estimado (si es el actual, es la misma consulta de las tarjetas)
+	const alumnosOtroMes = useAlumnosDelMes(repo, editando && mes !== mesActual ? mes : null);
+	const alumnosDelEstimado = mes === mesActual ? alumnosHoy : alumnosOtroMes;
+
 	// Lo que se está editando, como curso, para los cálculos del estimado
 	const borrador: Curso | null =
 		editando && form
@@ -248,31 +278,16 @@ export default function TabCursos({
 					diasPorProfesora: form.diasPorProfesora,
 					montoFijo: form.montoFijo,
 					porcentajes: form.porcentajes,
-					cantidadAlumnos: corregirAlumnos
-						? form.cantidadAlumnosManual
-						: editando.alumnosInscriptos,
+					cantidadAlumnos: alumnosDelEstimado ? (alumnosDelEstimado.get(editando.id) ?? 0) : null,
 				}
 			: null;
-
-	// Mes del estimado por clase: el elegido, o el actual si está en la vigencia, o el primero
-	const meses = borrador ? mesesDeVigencia(borrador) : [];
-	const mesActual = fechaAR(new Date()).slice(0, 7);
-	const mes =
-		mesEstimado && meses.includes(mesEstimado)
-			? mesEstimado
-			: meses.includes(mesActual)
-				? mesActual
-				: (meses[0] ?? mesActual);
 	const clasesDelMes = borrador ? clasesDelMesSegunHorarios(borrador, mes) : 0;
 	const totalPorcentajes = borrador ? sumaPorcentajes(borrador) : 0;
 	const sinProfesoras = (form?.profesoraIds.length ?? 0) === 0;
 
 	const guardar = async () => {
 		if (!editando || !form) return;
-		const datos: LiquidacionCursoInput = {
-			...form,
-			cantidadAlumnosManual: corregirAlumnos ? form.cantidadAlumnosManual : null,
-		};
+		const datos: LiquidacionCursoInput = form;
 		const err = validar(datos, editando.diasDeClase.length > 0, (id) => {
 			const p = profesoras.find((x) => x.id === id);
 			return p ? nombreCompleto(p) : "la profesora";
@@ -416,7 +431,7 @@ export default function TabCursos({
 									className={`text-sm font-bold flex items-center gap-1.5 mb-2 ${cursoSinDatosDePago(c) ? "text-amber-600" : "text-[#252d62]"}`}
 								>
 									<DollarSign className="w-4 h-4 shrink-0" />
-									{textoAlumnos(c)}
+									{textoAlumnos(c.cantidadAlumnos, mesActual)}
 									{c.montoFijo !== null
 										? ` · ${formatPesos(c.montoFijo)} fijo`
 										: " · falta el monto fijo"}
@@ -668,41 +683,12 @@ export default function TabCursos({
 											Cantidad de alumnos
 										</label>
 										<p className="text-sm text-gray-700 bg-gray-50 border border-gray-100 rounded-xl px-4 py-2.5">
-											{editando.alumnosInscriptos === null
-												? "No se pudo contar los inscriptos"
-												: `${editando.alumnosInscriptos} inscripto${editando.alumnosInscriptos === 1 ? "" : "s"}`}
+											{textoAlumnos(borrador.cantidadAlumnos, mes)}
 										</p>
-										<Interruptor
-											activo={corregirAlumnos}
-											onChange={(v) => {
-												setCorregirAlumnos(v);
-												if (v && form.cantidadAlumnosManual === null)
-													setForm({
-														...form,
-														cantidadAlumnosManual: editando.alumnosInscriptos,
-													});
-											}}
-											label="Corregir a mano"
-										/>
-										{corregirAlumnos && (
-											<input
-												type="number"
-												inputMode="numeric"
-												min={0}
-												step={1}
-												value={form.cantidadAlumnosManual ?? ""}
-												onChange={(e) =>
-													setForm({
-														...form,
-														cantidadAlumnosManual: leerNumero(e.target.value),
-													})
-												}
-												placeholder="Ej.: 12"
-												aria-label="Cantidad de alumnos corregida"
-												className={inputClase}
-												autoFocus
-											/>
-										)}
+										<p className="text-xs text-gray-400">
+											Los que tienen cuota de este curso (pendiente o pagada) en cada
+											mes: el recibo de cada mes usa los alumnos de ese mes.
+										</p>
 									</div>
 									<Campo label="Monto fijo del curso" hint="Por alumno, por mes">
 										<div className="relative">
@@ -785,7 +771,7 @@ export default function TabCursos({
 													<div className="sm:text-right">
 														{mensual === null ? (
 															<p className="text-xs text-gray-400">
-																Completá alumnos, monto y porcentaje
+																Completá el monto fijo y el porcentaje
 															</p>
 														) : (
 															<>

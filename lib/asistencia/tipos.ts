@@ -80,13 +80,14 @@ export interface Curso {
 	fechaInicio: string; // "YYYY-MM-DD"
 	fechaFin: string;
 	/** Pago mensual de cada profesora = montoFijo × cantidadAlumnos × porcentaje / 100 */
-	cantidadAlumnos: number | null; // la que se usa: la corregida si hay, si no la de inscriptos
+	/**
+	 * Alumnos con cuota del curso (pendiente o pagada) en el mes que se liquida: depende
+	 * del mes, así que la pone quien sabe el mes (conAlumnosDelMes, alumnosDelMes.ts).
+	 * null = todavía no se contó.
+	 */
+	cantidadAlumnos: number | null;
 	montoFijo: number | null; // monto fijo por alumno, por mes
 	porcentajes: Record<string, number>; // por id de profesora: 0 a 100
-	/** Inscriptos según Users + Hijos (`cursos` array-contains). null si no se contó */
-	alumnosInscriptos: number | null;
-	/** true si Juan corrigió la cantidad de alumnos a mano */
-	alumnosCorregidos: boolean;
 	/** Horarios del curso que no se pudieron usar (sin hora de fin, "A definir"…) */
 	horariosSinInterpretar: string[];
 	/**
@@ -101,8 +102,6 @@ export interface LiquidacionCursoInput {
 	profesoraIds: string[];
 	/** Días que da cada profesora (solo si el curso tiene días de clase) */
 	diasPorProfesora: Record<string, DiaSemana[]>;
-	/** null = usar la cantidad de inscriptos */
-	cantidadAlumnosManual: number | null;
 	montoFijo: number | null;
 	porcentajes: Record<string, number>;
 }

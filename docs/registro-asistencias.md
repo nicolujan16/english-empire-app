@@ -57,9 +57,13 @@ Los permisos de pantalla están en `lib/asistencia/permisos.ts`. **La protecció
   - Si da la clase una profesora que no tiene ese día, **es reemplazo**, aunque sea del curso. Su llavero le da "sin clase" ese día y el director la asigna desde el calendario.
   - Si una clase es reemplazo se calcula con las titulares actuales (no con lo que se guardó al registrarla): al repartir los días se recalcula todo el mes, y los recibos ya generados quedan "desactualizados".
   - Quitar un curso desde Carga de personal o Liquidación de cursos borra también sus días. Desde Configuración → Gestionar profesores no: si se vuelve a asignar, recupera los días viejos.
-- **`CursosLiquidacion/{cursoId}`** → `{ montoFijo, porcentajes: {teacherUid: %}, cantidadAlumnosManual }`. Solo director.
+- **`CursosLiquidacion/{cursoId}`** → `{ montoFijo, porcentajes: {teacherUid: %} }`. Solo director.
   - Va aparte porque `Cursos` es de lectura pública.
-  - **Alumnos:** se cuentan los inscriptos (`Users` + `Hijos` con el curso en `cursos`, usando `getCountFromServer`). Si `cantidadAlumnosManual` no es null, se usa esa.
+  - **Alumnos (por mes):** son los alumnos con cuota del curso en el mes que se liquida, `Pendiente` o `Pagado` (las `Incobrable` no cuentan). Ver `lib/asistencia/alumnosDelMes.ts`.
+    - Una sola consulta a `Cuotas` por mes (`anio` y `mes`), agrupada por `cursoId` y contando `alumnoId` distintos.
+    - El que entra a mitad de mes (primera cuota proporcional) cuenta como alumno completo. Los becados (cuota de $0) también cuentan.
+    - Así el recibo de noviembre usa los alumnos de noviembre aunque se genere en diciembre. Antes de generar los recibos de un mes, las cuotas de ese mes tienen que estar en orden (las de los alumnos que se fueron, borradas).
+    - Ya no se corrige a mano: el `cantidadAlumnosManual` viejo se ignora y se borra al guardar el curso. Liquidación de cursos muestra los alumnos del mes actual (y los del mes elegido en el estimado).
 
 ### Registros y recibos
 | Colección | Quién | Notas |

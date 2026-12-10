@@ -8,7 +8,8 @@
  *                "secretario") (+ `PersonalLiquidacion` con el precio por hora, solo director)
  * - Profesoras:  `Teachers` (las mismas cuentas del portal docente)
  * - Cursos:      `Cursos` (los de Admin → Cursos) + titulares desde `Teachers.cursosAsignados`
- *                + `CursosLiquidacion` (monto fijo, porcentajes, alumnos corregidos; solo director)
+ *                + `CursosLiquidacion` (monto fijo y porcentajes; solo director)
+ *                + alumnos del mes desde `Cuotas` (alumnosDelMes.ts; solo director)
  * - Registros:   `Jornadas`, `ClasesDictadas`, `DiasEspeciales`
  */
 import {
@@ -19,7 +20,6 @@ import {
 	collection,
 	deleteField,
 	doc,
-	getCountFromServer,
 	getDoc,
 	getDocs,
 	onSnapshot,
@@ -34,6 +34,7 @@ import { auth, db } from "@/lib/firebaseConfig";
 import { crearCuentaSecretario } from "@/lib/services/adminsServices";
 import { crearCuentaProfesor } from "@/lib/services/teachersServices";
 import { cicloDelDoc } from "@/lib/ciclos";
+import { suscribirAlumnosDelMes, type AlumnosPorCurso } from "./alumnosDelMes";
 import { interpretarHorarios, vigenciaDelCurso } from "./cursosInstituto";
 import { diaSemanaDeFecha, fechaHoraAR, horaAR, minutosEntre } from "./fechas";
 import { leerDiasAsignados, titularesDelDia } from "./titulares";
@@ -157,9 +158,9 @@ export interface RegistrosDelDia {
 
 export interface OpcionesLectura {
 	/**
-	 * Solo para el director: suma precios por hora, datos de pago de los cursos
-	 * y cantidad de inscriptos. Sin esto no se lee nada de dinero (las reglas
-	 * se lo niegan a las secretarias).
+	 * Solo para el director: suma precios por hora y datos de pago de los cursos.
+	 * Sin esto no se lee nada de dinero (las reglas se lo niegan a las secretarias).
+	 * Los alumnos de cada curso dependen del mes: ver suscribirAlumnosDelMes.
 	 */
 	conLiquidacion?: boolean;
 }
@@ -174,6 +175,15 @@ export interface RepositorioCarga {
 		cb: (c: Curso[]) => void,
 		onError?: (e: Error) => void,
 		opciones?: OpcionesLectura,
+	): () => void;
+	/**
+	 * Alumnos de cada curso en el mes "YYYY-MM": los que tienen cuota pendiente o pagada
+	 * (ver alumnosDelMes.ts). Solo director.
+	 */
+	suscribirAlumnosDelMes(
+		periodo: string,
+		cb: (a: AlumnosPorCurso) => void,
+		onError?: (e: Error) => void,
 	): () => void;
 	/**
 	 * Alta o edición. Una profesora nueva crea su cuenta del portal docente (Auth + Teachers);
@@ -367,18 +377,17 @@ export const aProfesora = (id: string, d: DocumentData): Persona => ({
 
 /**
  * Curso del instituto + titulares + datos de pago.
- * `liq` e `inscriptos` solo llegan si se leyó con `conLiquidacion`.
+ * `liq` solo llega si se leyó con `conLiquidacion`. Los alumnos quedan en null:
+ * dependen del mes (conAlumnosDelMes).
  */
 export const aCurso = (
 	id: string,
 	d: DocumentData,
 	titulares: { persona: Persona; dias: DiaSemana[] | null }[],
 	liq: DocumentData | null,
-	inscriptos: number | null,
 ): Curso => {
 	const { horarios, diasDeClase, sinInterpretar } = interpretarHorarios(d.horarios);
 	const { fechaInicio, fechaFin } = vigenciaDelCurso(d);
-	const manual = numeroONull(liq?.cantidadAlumnosManual);
 	const porcentajes: Record<string, number> =
 		liq?.porcentajes && typeof liq.porcentajes === "object"
 			? Object.fromEntries(
@@ -398,11 +407,9 @@ export const aCurso = (
 		horarios,
 		fechaInicio,
 		fechaFin,
-		cantidadAlumnos: manual ?? inscriptos,
+		cantidadAlumnos: null,
 		montoFijo: numeroONull(liq?.montoFijo),
 		porcentajes,
-		alumnosInscriptos: inscriptos,
-		alumnosCorregidos: manual !== null,
 		horariosSinInterpretar: sinInterpretar,
 		diasDeClase,
 	};
@@ -476,23 +483,6 @@ function combinar(partes: number, emitir: () => void) {
 	};
 }
 
-/** Inscriptos de un curso: alumnos adultos (Users) + menores (Hijos) con el curso en `cursos` */
-async function contarInscriptos(cursoId: string): Promise<number | null> {
-	try {
-		const [u, h] = await Promise.all([
-			getCountFromServer(
-				query(collection(db, COL.users), where("cursos", "array-contains", cursoId)),
-			),
-			getCountFromServer(
-				query(collection(db, COL.hijos), where("cursos", "array-contains", cursoId)),
-			),
-		]);
-		return u.data().count + h.data().count;
-	} catch {
-		return null; // sin conteo: el panel lo avisa como dato faltante
-	}
-}
-
 // ─── Implementación Firestore ─────────────────────────────────────────────────
 
 export const repositorioFirestore: RepositorioCarga = {
@@ -564,8 +554,6 @@ export const repositorioFirestore: RepositorioCarga = {
 		let cursos: { id: string; d: DocumentData }[] = [];
 		let teachers: { persona: Persona; cursos: string[]; diasAsignados: unknown }[] = [];
 		let liquidaciones = new Map<string, DocumentData>();
-		const inscriptos = new Map<string, number | null>();
-		let cancelado = false;
 
 		const emitir = () => {
 			const lista = cursos.map(({ id, d }) => {
@@ -578,22 +566,11 @@ export const repositorioFirestore: RepositorioCarga = {
 					d,
 					titulares,
 					conLiq ? (liquidaciones.get(id) ?? null) : null,
-					conLiq ? (inscriptos.get(id) ?? null) : null,
 				);
 			});
 			cb(lista.sort((a, b) => a.nombre.localeCompare(b.nombre)));
 		};
-		const listo = combinar(conLiq ? 3 : 2, () => {
-			if (!conLiq) return emitir();
-			// Se cuentan los inscriptos de los cursos nuevos antes de mostrar
-			const faltan = cursos.filter(({ id }) => !inscriptos.has(id));
-			if (faltan.length === 0) return emitir();
-			Promise.all(
-				faltan.map(async ({ id }) => {
-					inscriptos.set(id, await contarInscriptos(id));
-				}),
-			).then(() => !cancelado && emitir());
-		});
+		const listo = combinar(conLiq ? 3 : 2, emitir);
 		const fallo = (e: Error) => onError?.(e);
 
 		const unsubs = [
@@ -632,11 +609,10 @@ export const repositorioFirestore: RepositorioCarga = {
 				),
 			);
 		}
-		return () => {
-			cancelado = true;
-			unsubs.forEach((u) => u());
-		};
+		return () => unsubs.forEach((u) => u());
 	},
+
+	suscribirAlumnosDelMes,
 
 	async guardarPersona(datos, existente) {
 		const email = datos.email.trim().toLowerCase();
@@ -849,7 +825,8 @@ export const repositorioFirestore: RepositorioCarga = {
 		const batch = writeBatch(db);
 		batch.set(doc(db, COL.cursosLiquidacion, curso.id), {
 			montoFijo: datos.montoFijo,
-			cantidadAlumnosManual: datos.cantidadAlumnosManual,
+			// (la cantidad de alumnos ya no se guarda: sale de las cuotas de cada mes;
+			// este set sin merge borra la corrección manual vieja, si quedó)
 			// Solo de las profesoras que quedan como titulares
 			porcentajes: Object.fromEntries(
 				datos.profesoraIds.flatMap((pid) =>

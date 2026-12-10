@@ -138,7 +138,7 @@ interface Curso {
   horarios: HorarioCurso[];
   fechaInicio: string;              // "YYYY-MM-DD": no se esperan clases antes
   fechaFin: string;                 // "YYYY-MM-DD": ni después
-  cantidadAlumnos: number | null;   // entero
+  cantidadAlumnos: number | null;   // alumnos con cuota (Pendiente o Pagado) en el mes que se liquida
   montoFijo: number | null;         // monto fijo por alumno, por mes
   porcentajes: Record<string, number>; // por id de profesora (0 a 100)
   // precioPorClase: campo viejo, ya no se usa
@@ -427,7 +427,7 @@ Se resuelve en una **transacción**:
   - **A cobrar:** `precioHora × minutos / 60`, redondeado a centavos.
 - **Profesora:**
   - **Clases que cuentan:** `ClasesDictadas` en estado `Activa`, con `profesoraDictoId` igual a ella y que **no** están excluidas por un día especial, salvo que tengan `contarIgual: true`.
-  - **A cobrar:** por cada curso activo del que es titular y cuya vigencia toca el mes: `montoFijo × cantidadAlumnos × porcentaje / 100`. Es fijo: no depende de las clases dadas. Las clases que cuentan van al recibo como control.
+  - **A cobrar:** por cada curso activo del que es titular y cuya vigencia toca el mes: `montoFijo × cantidadAlumnos × porcentaje / 100`, donde `cantidadAlumnos` son los alumnos con cuota del curso en ese mes (Pendiente o Pagado; ver `alumnosDelMes.ts`). Es fijo: no depende de las clases dadas. Las clases que cuentan van al recibo como control.
   - **Estimado por clase** (solo en el formulario del curso, no va al recibo): pago mensual ÷ clases del curso en el mes, contando los días de la semana de sus horarios dentro del mes y la vigencia (feriados incluidos).
 - **Precios faltantes:** si falta un precio, esa parte se calcula en $0 y el panel lo avisa con links a Carga de datos (Precio/hora - Secretarias o Cursos y profesoras). No bloquea.
 - **"A revisar"** incluye:

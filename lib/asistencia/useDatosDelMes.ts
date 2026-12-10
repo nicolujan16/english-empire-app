@@ -1,9 +1,12 @@
 /**
  * Hook que carga todo lo de un mes y lo deja listo para el calendario y los recibos:
  * personal y cursos (en vivo), registros del mes, recibos generados y la liquidación.
+ * Para el director, los cursos llevan los alumnos del mes (los que tienen cuota de ese
+ * mes: ver alumnosDelMes.ts), así el recibo de noviembre usa los alumnos de noviembre.
  */
 import { useEffect, useMemo, useState } from "react";
 import { mensajeDeError } from "@/components/admin/asistencia-personal/carga/ui";
+import { conAlumnosDelMes, type AlumnosPorCurso } from "./alumnosDelMes";
 import { armarCalendario, type DatosCalendario } from "./calendario";
 import { liquidarMes, type Liquidacion } from "./liquidacion";
 import { repositorioFirestore } from "./repositorio";
@@ -18,6 +21,7 @@ interface ErrorDelMes {
 
 export interface DatosDelMesListos {
 	personal: Persona[] | null;
+	/** Con los alumnos del mes (director) */
 	cursos: Curso[] | null;
 	datos: DatosCalendario | null;
 	/** Las ClasesDictadas del mes tal cual están en Firestore (con historial), por id */
@@ -40,7 +44,10 @@ export function useDatosDelMes(
 	{ esDirector, fechaInicio }: { esDirector: boolean; fechaInicio: string },
 ): DatosDelMesListos {
 	const [personal, setPersonal] = useState<Persona[] | null>(null);
-	const [cursos, setCursos] = useState<Curso[] | null>(null);
+	const [cursosBase, setCursos] = useState<Curso[] | null>(null);
+	const [alumnos, setAlumnos] = useState<{ periodo: string; porCurso: AlumnosPorCurso } | null>(
+		null,
+	);
 	const [mes, setMes] = useState<DatosDelMes | null>(null);
 	const [errorBase, setErrorBase] = useState<string | null>(null);
 	const [errorMes, setErrorMes] = useState<ErrorDelMes | null>(null);
@@ -60,6 +67,22 @@ export function useDatosDelMes(
 			conLiquidacion: esDirector,
 		});
 	}, [esDirector]);
+
+	// Alumnos de cada curso en el mes (de las cuotas): solo el director, que ve los montos
+	useEffect(() => {
+		if (!esDirector) return;
+		return repositorioFirestore.suscribirAlumnosDelMes(
+			periodo,
+			(porCurso) => setAlumnos({ periodo, porCurso }),
+			(e) => setErrorMes({ periodo, mensaje: mensajeDeError(e) }),
+		);
+	}, [periodo, esDirector]);
+
+	// Mientras llegan los alumnos del mes no se liquida (saldría todo en 0 alumnos)
+	const cursos = useMemo(() => {
+		if (!cursosBase || !esDirector) return cursosBase;
+		return alumnos?.periodo === periodo ? conAlumnosDelMes(cursosBase, alumnos.porCurso) : null;
+	}, [cursosBase, esDirector, alumnos, periodo]);
 
 	useEffect(
 		() =>
