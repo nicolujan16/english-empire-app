@@ -44,11 +44,22 @@ export interface Persona {
 	 * clases cuentan como dadas si estaba en su turno (ver clasesDelMes).
 	 */
 	tambienProfesora?: boolean;
+	/**
+	 * Alias y CBU/CVU para pagarle (`PersonalLiquidacion`, solo director). Solo llegan
+	 * si se leyó el personal con `conLiquidacion`.
+	 */
+	datosBancarios?: DatosBancarios;
 	/** Solo profesoras (vienen de Teachers) y secretarias que también son profesoras */
 	telefono?: string;
 	titulo?: string;
 	/** Profesoras (y secretarias que también lo son): Teachers.cursosAsignados, tal cual está guardado */
 	cursoIds?: string[];
+}
+
+/** Dónde se le transfiere a una persona. Los carga el director (Carga de datos → Datos bancarios) */
+export interface DatosBancarios {
+	alias: string | null;
+	cbu: string | null; // CBU o CVU: 22 dígitos
 }
 
 export type PersonaInput = Pick<
@@ -414,12 +425,14 @@ export interface ReciboManual {
 	/** Último envío por email de esta versión (guardar cambios lo borra) */
 	enviadoEn: Date | null;
 	enviadoA: string | null;
+	/** Alias y CBU/CVU para pagarle (no se imprime en el recibo: va a la planilla de pagos) */
+	datosBancarios: DatosBancarios;
 }
 
 /** Lo que se carga en el formulario de un recibo manual */
 export type DatosReciboManual = Pick<
 	ReciboManual,
-	"categoria" | "nombreRecibo" | "dni" | "fechaEmision" | "lineas" | "total"
+	"categoria" | "nombreRecibo" | "dni" | "fechaEmision" | "lineas" | "total" | "datosBancarios"
 >;
 
 /** Lo que se paga según el recibo: lo editado a mano si hay, si no lo calculado */

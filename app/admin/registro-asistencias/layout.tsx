@@ -63,7 +63,7 @@ export default function RegistroAsistenciasLayout({
 
 	return (
 		<div className="-m-4 md:-m-8">
-			<nav className="bg-white border-b border-gray-200 px-4 md:px-8">
+			<nav className="bg-white border-b border-gray-200 px-4 md:px-8 print:hidden">
 				<ul className="flex gap-1 overflow-x-auto max-w-7xl mx-auto">
 					{secciones.map(({ href, label, icono: Icono, ...resto }) => {
 						const contador = ("contador" in resto ? resto.contador : 0) ?? 0;

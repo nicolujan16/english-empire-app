@@ -11,10 +11,23 @@
  */
 import { useAdminAuth } from "@/context/AdminAuthContext";
 
-export type TabCarga = "personal" | "precios" | "cursos" | "registros" | "feriados";
+export type TabCarga =
+	| "personal"
+	| "precios"
+	| "bancarios"
+	| "cursos"
+	| "registros"
+	| "feriados";
 
 const TABS_SECRETARIA: TabCarga[] = ["registros", "feriados"];
-const TABS_DIRECTOR: TabCarga[] = ["personal", "precios", "cursos", "registros", "feriados"];
+const TABS_DIRECTOR: TabCarga[] = [
+	"personal",
+	"precios",
+	"bancarios",
+	"cursos",
+	"registros",
+	"feriados",
+];
 
 export interface PermisosAsistencia {
 	esDirector: boolean;

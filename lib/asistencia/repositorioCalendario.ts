@@ -18,6 +18,7 @@ import {
 import { auth, db } from "@/lib/firebaseConfig";
 import { RESULTADOS_PENDIENTES, rangoDelMes } from "./calendario";
 import { aClaseParticular } from "./clasesParticulares";
+import { leerDatosBancarios } from "./datosBancarios";
 import { feriadosHabilitadosEn } from "./feriados";
 import { fechaAR } from "./fechas";
 import type { Liquidacion } from "./liquidacion";
@@ -113,6 +114,7 @@ export const aReciboManual = (id: string, d: DocumentData): ReciboManual => ({
 	generadoEn: aDate(d.generadoEn),
 	enviadoEn: aDate(d.enviadoEn),
 	enviadoA: typeof d.enviadoA === "string" && d.enviadoA ? d.enviadoA : null,
+	datosBancarios: leerDatosBancarios(d.datosBancarios),
 });
 
 export const aRecibo = (id: string, d: DocumentData): Recibo => ({
@@ -510,6 +512,7 @@ export async function guardarReciboManual(
 			fechaEmision: datos.fechaEmision,
 			lineas: datos.lineas,
 			total: datos.total,
+			datosBancarios: datos.datosBancarios,
 			numero,
 			numeroTexto,
 			version: (Number(previo?.version) || 0) + 1,

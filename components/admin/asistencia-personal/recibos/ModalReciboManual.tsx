@@ -5,9 +5,15 @@
  * la community manager o el servicio de limpieza. Todo se carga a mano, igual que en
  * "Editar recibo", más una categoría escrita a mano (no se imprime: sirve para
  * ordenarlos en "Otros"). Al guardar toma el próximo número; si se edita, lo conserva.
+ * También lleva el alias y el CBU/CVU (opcionales, no se imprimen): van a la planilla de pagos.
  */
 import React, { useState } from "react";
 import { FilePlus2, FilePen } from "lucide-react";
+import {
+	datosBancariosDesde,
+	problemaAlias,
+	problemaCbu,
+} from "@/lib/asistencia/datosBancarios";
 import { nombrePeriodo } from "@/lib/asistencia/fechas";
 import type { DatosReciboImpreso } from "@/lib/asistencia/reciboImpreso";
 import type { DatosReciboManual, ReciboManual } from "@/lib/asistencia/tipos";
@@ -49,6 +55,8 @@ export default function ModalReciboManual({
 			? formDesde(recibo)
 			: { nombreRecibo: "", dni: "", fechaEmision: hoy, lineas: [lineaVacia()] },
 	);
+	const [alias, setAlias] = useState(recibo?.datosBancarios.alias ?? "");
+	const [cbu, setCbu] = useState(recibo?.datosBancarios.cbu ?? "");
 	const [guardando, setGuardando] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -59,9 +67,11 @@ export default function ModalReciboManual({
 		fechaEmision: form.fechaEmision || hoy,
 		periodo,
 	};
+	const errAlias = problemaAlias(alias);
+	const errCbu = problemaCbu(cbu);
 	const problema = !categoria.trim()
 		? "Escribí la categoría (ej.: Community Manager)."
-		: problemaDelForm(form);
+		: (problemaDelForm(form) ?? errAlias ?? errCbu);
 
 	const sugerencias = [
 		...new Set([...categoriasUsadas, ...CATEGORIAS_SUGERIDAS].map((c) => c.trim()).filter(Boolean)),
@@ -75,7 +85,11 @@ export default function ModalReciboManual({
 		setGuardando(true);
 		setError(null);
 		try {
-			await onGuardar({ ...datos, categoria: categoria.trim() });
+			await onGuardar({
+				...datos,
+				categoria: categoria.trim(),
+				datosBancarios: datosBancariosDesde(alias, cbu),
+			});
 			onCerrar();
 		} catch (e) {
 			setError(mensajeDeError(e));
@@ -120,6 +134,33 @@ export default function ModalReciboManual({
 					</Campo>
 
 					<CamposDatos form={form} setForm={setForm} />
+
+					<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+						<Campo label="Alias (opcional)" hint="Para pagarle. No se imprime en el recibo.">
+							<input
+								value={alias}
+								onChange={(e) => setAlias(e.target.value)}
+								placeholder="Ej.: limpieza.sur"
+								autoComplete="off"
+								spellCheck={false}
+								aria-invalid={!!errAlias}
+								className={inputClase}
+							/>
+							{errAlias && <p className="text-xs text-red-600">{errAlias}</p>}
+						</Campo>
+						<Campo label="CBU o CVU (opcional)" hint="Sale en la planilla de pagos.">
+							<input
+								value={cbu}
+								onChange={(e) => setCbu(e.target.value)}
+								inputMode="numeric"
+								placeholder="22 números"
+								autoComplete="off"
+								aria-invalid={!!errCbu}
+								className={`${inputClase} font-mono`}
+							/>
+							{errCbu && <p className="text-xs text-red-600">{errCbu}</p>}
+						</Campo>
+					</div>
 
 					<EditorRenglones form={form} setForm={setForm} />
 

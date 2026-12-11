@@ -3,6 +3,9 @@
 /**
  * Recibos del mes: vista previa de todos y generación de a una persona.
  * El mes viene de la URL (/recibos?periodo=YYYY-MM).
+ * Se ven como tarjetas o como planilla de pagos (tabla para ir pagando, que se imprime).
+ * Los recibos en $0 (alguien que no tuvo nada que cobrar en el mes) se ocultan salvo
+ * que se pida verlos.
  */
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -17,10 +20,15 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	DollarSign,
+	Eye,
+	EyeOff,
 	FileCheck2,
 	FilePlus2,
+	LayoutGrid,
 	Loader2,
+	Printer,
 	RotateCw,
+	Sheet,
 	Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -34,6 +42,11 @@ import {
 	preciosFaltantes,
 	type Liquidacion,
 } from "@/lib/asistencia/liquidacion";
+import {
+	armarPlanilla,
+	reciboEnCero,
+	reciboManualEnCero,
+} from "@/lib/asistencia/planillaPagos";
 import {
 	impresoDesdeLiquidacion,
 	impresoDesdeRecibo,
@@ -66,6 +79,7 @@ import ModalDetalleRecibo, { type ImagenDetalle } from "./ModalDetalleRecibo";
 import ModalCompartirRecibo from "./ModalCompartirRecibo";
 import ModalEditarRecibo from "./ModalEditarRecibo";
 import ModalReciboManual from "./ModalReciboManual";
+import { PlanillaImpresa, TablaPlanilla } from "./PlanillaPagos";
 import ProximoNumeroRecibo from "./ProximoNumeroRecibo";
 import TarjetaRecibo from "./TarjetaRecibo";
 import TarjetaReciboManual from "./TarjetaReciboManual";
@@ -151,6 +165,9 @@ export default function Recibos() {
 	> | null>(null);
 
 	const [filtro, setFiltro] = useState<"todos" | Rol | "otros">("todos");
+	const [vista, setVista] = useState<"tarjetas" | "planilla">("tarjetas");
+	// Los recibos en $0 se ocultan: Juan los ve solo si los pide
+	const [verEnCero, setVerEnCero] = useState(false);
 	const [generando, setGenerando] = useState<Set<string>>(new Set());
 	const [errores, setErrores] = useState<Record<string, string>>({});
 	const [detalle, setDetalle] = useState<Liquidacion | null>(null);
@@ -174,22 +191,37 @@ export default function Recibos() {
 		[liquidaciones, recibos],
 	);
 
+	// Lo que se muestra: sin los recibos en $0, salvo que Juan pida verlos
+	const liquidacionesMostradas = useMemo(
+		() =>
+			verEnCero
+				? liquidaciones
+				: liquidaciones.filter((l) => !reciboEnCero(l, recibos.get(l.personalId))),
+		[liquidaciones, recibos, verEnCero],
+	);
+	const manualesMostrados = useMemo(
+		() => (verEnCero ? manuales : manuales.filter((r) => !reciboManualEnCero(r))),
+		[manuales, verEnCero],
+	);
+
 	const totales = useMemo(() => {
-		const lista = [...estados.values()];
+		const lista = liquidacionesMostradas.map(
+			(l) => estados.get(l.personalId) ?? "sin_generar",
+		);
 		return {
 			// Si un recibo fue editado a mano, cuenta lo que dice el recibo
 			aPagar:
-				liquidaciones.reduce((acc, l) => {
+				liquidacionesMostradas.reduce((acc, l) => {
 					const r = recibos.get(l.personalId);
 					return acc + (r?.edicion ? totalDelRecibo(r) : l.totalAPagar);
-				}, 0) + manuales.reduce((acc, r) => acc + r.total, 0),
+				}, 0) + manualesMostrados.reduce((acc, r) => acc + r.total, 0),
 			// Los manuales siempre están generados
-			generados: lista.filter((e) => e === "generado").length + manuales.length,
+			generados: lista.filter((e) => e === "generado").length + manualesMostrados.length,
 			desactualizados: lista.filter((e) => e === "desactualizado").length,
 			sinGenerar: lista.filter((e) => e === "sin_generar").length,
-			recibos: liquidaciones.length + manuales.length,
+			recibos: liquidacionesMostradas.length + manualesMostrados.length,
 		};
-	}, [liquidaciones, estados, recibos, manuales]);
+	}, [liquidacionesMostradas, estados, recibos, manualesMostrados]);
 
 	const revision = datos ? contarARevisar(datos, hoy) : null;
 	const faltantes = useMemo(
@@ -197,13 +229,44 @@ export default function Recibos() {
 		[liquidaciones],
 	);
 
-	const visibles = liquidaciones.filter((l) => filtro === "todos" || l.rol === filtro);
-	const manualesVisibles = filtro === "todos" || filtro === "otros" ? manuales : [];
+	const delFiltro = (rol: Rol | "otros") => filtro === "todos" || filtro === rol;
+	const visibles = useMemo(
+		() => liquidacionesMostradas.filter((l) => filtro === "todos" || l.rol === filtro),
+		[liquidacionesMostradas, filtro],
+	);
+	const manualesVisibles = useMemo(
+		() => (filtro === "todos" || filtro === "otros" ? manualesMostrados : []),
+		[manualesMostrados, filtro],
+	);
 	const cantidadVisibles = visibles.length + manualesVisibles.length;
-	const totalVisibles =
-		visibles.reduce((a, l) => a + l.totalAPagar, 0) +
-		manualesVisibles.reduce((a, r) => a + r.total, 0);
+	// Los recibos en $0 del filtro elegido (para el botón que los muestra u oculta)
+	const enCeroDelFiltro =
+		liquidaciones.filter(
+			(l) => delFiltro(l.rol) && reciboEnCero(l, recibos.get(l.personalId)),
+		).length + (delFiltro("otros") ? manuales.filter(reciboManualEnCero).length : 0);
 	const categoriasUsadas = [...new Set(manuales.map((r) => r.categoria))];
+
+	// La planilla de pagos: lo mismo que las tarjetas visibles, en una tabla
+	const planilla = useMemo(
+		() =>
+			armarPlanilla({
+				liquidaciones: visibles,
+				recibos,
+				estados,
+				manuales: manualesVisibles,
+				personal: personal ?? [],
+			}),
+		[visibles, recibos, estados, manualesVisibles, personal],
+	);
+	const totalVisibles = planilla.total;
+	const alcancePlanilla =
+		filtro === "todos"
+			? null
+			: filtro === "secretaria"
+				? "Solo secretarias"
+				: filtro === "profesora"
+					? "Solo profesoras"
+					: "Solo otros";
 
 	/** Corre una acción sobre el recibo de una persona, con su spinner y su error */
 	const conEstado = async (personalId: string, accion: () => Promise<void>) => {
@@ -344,367 +407,446 @@ export default function Recibos() {
 		};
 	};
 
+	const sePuedeImprimir = !cargando && !error && cantidadVisibles > 0;
+
 	return (
-		<div className="p-6 space-y-6 max-w-7xl mx-auto">
-			{/* Encabezado */}
-			<motion.div
-				initial={{ opacity: 0, x: 20 }}
-				animate={{ opacity: 1, x: 0 }}
-				className="flex flex-col md:flex-row md:items-center justify-between gap-4"
-			>
-				<div className="flex items-center gap-3">
-					<div className="bg-[#252d62] p-2.5 rounded-lg">
-						<FileCheck2 className="w-5 h-5 text-white" />
-					</div>
-					<div>
-						<h1 className="text-2xl font-bold text-[#252d62]">Recibos</h1>
-						<p className="text-sm text-gray-500">
-							Revisá la vista previa y generá el recibo de cada persona
-						</p>
-					</div>
-				</div>
-
-				<div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
-					<Button
-						onClick={() => setManualAbierto("nuevo")}
-						className="bg-[#252d62] hover:bg-[#1a2046] text-white font-bold rounded-xl"
-						title="Recibo para alguien que no es secretaria ni profesora (community manager, limpieza...)"
-					>
-						<FilePlus2 className="w-4 h-4 mr-1" /> Nuevo recibo manual
-					</Button>
-					<Button
-						asChild
-						variant="ghost"
-						className="font-bold text-gray-500 hover:bg-gray-100 rounded-xl"
-					>
-						<Link href={rutasAsistencia.calendario(periodo)}>
-							<ArrowLeft className="w-4 h-4 mr-1" /> Calendario
-						</Link>
-					</Button>
-					<Button
-						variant="outline"
-						size="icon"
-						onClick={() => cambiarPeriodo(sumarMeses(periodo, -1))}
-						disabled={periodo <= periodoMinimo}
-						title={
-							periodo <= periodoMinimo
-								? "Los recibos empiezan este mes"
-								: undefined
-						}
-						className="border-gray-200 text-gray-600 hover:bg-gray-50 rounded-xl"
-						aria-label="Mes anterior"
-					>
-						<ChevronLeft className="w-4 h-4" />
-					</Button>
-					<div className="min-w-[170px] text-center bg-white border border-gray-200 rounded-xl px-4 py-2 shadow-sm">
-						<p className="text-sm font-bold text-[#252d62]">
-							{nombrePeriodo(periodo)}
-						</p>
-					</div>
-					<Button
-						variant="outline"
-						size="icon"
-						onClick={() => cambiarPeriodo(sumarMeses(periodo, 1))}
-						className="border-gray-200 text-gray-600 hover:bg-gray-50 rounded-xl"
-						aria-label="Mes siguiente"
-					>
-						<ChevronRight className="w-4 h-4" />
-					</Button>
-				</div>
-			</motion.div>
-
-			{/* Avisos */}
-			{error && (
-				<div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2">
-					<AlertCircle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
-					<div>
-						<p className="text-sm font-bold text-red-800">
-							No se pudieron cargar los datos del mes
-						</p>
-						<p className="text-xs text-red-700">{error}</p>
-					</div>
-				</div>
-			)}
-			{revision && revision.total > 0 && (
-				<div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2">
-					<AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
-					<div className="space-y-1">
-						<p className="text-sm font-bold text-amber-800">
-							Hay {revision.total} registro{revision.total === 1 ? "" : "s"} para
-							revisar en el calendario
-						</p>
-						<ul className="text-xs text-amber-700 list-disc pl-4 space-y-0.5">
-							{revision.incompletas > 0 && (
-								<li>
-									{revision.incompletas} jornada
-									{revision.incompletas === 1 ? "" : "s"} sin salida:{" "}
-									<strong>no suman horas</strong> hasta que se completen.
-								</li>
-							)}
-							{revision.sinRegistro > 0 && (
-								<li>
-									{revision.sinRegistro} clase
-									{revision.sinRegistro === 1 ? "" : "s"} sin registro: no se
-									cobran.
-								</li>
-							)}
-							{revision.pendientes > 0 && (
-								<li>
-									{revision.pendientes} fichada
-									{revision.pendientes === 1 ? "" : "s"} sin resolver.
-								</li>
-							)}
-						</ul>
-						<Link
-							href={rutasAsistencia.calendario(periodo)}
-							className="inline-block text-xs font-bold text-amber-800 underline hover:text-amber-900"
-						>
-							Revisar en el calendario
-						</Link>
-					</div>
-				</div>
-			)}
-			{errorManuales && !error && (
-				<div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2">
-					<AlertCircle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
-					<p className="text-xs text-red-700">
-						No se pudieron cargar los recibos manuales. {errorManuales}
-					</p>
-				</div>
-			)}
-			{errorPendientes && !error && (
-				<div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2">
-					<AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
-					<p className="text-xs text-amber-700">
-						No se pudieron cargar las fichadas para revisar. {errorPendientes}
-					</p>
-				</div>
-			)}
-			<AvisoPreciosFaltantes faltantes={faltantes} />
-
-			{cargando ? (
-				<div className="flex items-center justify-center h-96">
-					<Loader2 className="w-10 h-10 animate-spin text-[#252d62]" />
-				</div>
-			) : (
-				!error && (
-					<>
-						{/* KPIs */}
-						<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-							<Kpi
-								label="Total a pagar"
-								value={formatPesos(totales.aPagar)}
-								hint={`${totales.recibos} recibo${totales.recibos === 1 ? "" : "s"}`}
-								icono={DollarSign}
-								iconBox="bg-[#252d62]/10 text-[#252d62]"
-							/>
-							<Kpi
-								label="Generados"
-								value={`${totales.generados} / ${totales.recibos}`}
-								hint="Recibos al día"
-								icono={FileCheck2}
-								iconBox="bg-green-50 text-green-600"
-								valueClass="text-gray-900"
-							/>
-							<Kpi
-								label="Para regenerar"
-								value={totales.desactualizados}
-								hint="Cambió el registro después de generarlos"
-								icono={RotateCw}
-								iconBox={
-									totales.desactualizados > 0
-										? "bg-amber-50 text-amber-600"
-										: "bg-gray-100 text-gray-400"
-								}
-								valueClass={
-									totales.desactualizados > 0 ? "text-amber-700" : "text-gray-900"
-								}
-							/>
-							<Kpi
-								label="Sin generar"
-								value={totales.sinGenerar}
-								hint="Todavía no tienen recibo"
-								icono={Users}
-								iconBox="bg-blue-50 text-blue-600"
-								valueClass="text-gray-900"
-							/>
+		<>
+			<div className="p-6 space-y-6 max-w-7xl mx-auto print:hidden">
+				{/* Encabezado */}
+				<motion.div
+					initial={{ opacity: 0, x: 20 }}
+					animate={{ opacity: 1, x: 0 }}
+					className="flex flex-col md:flex-row md:items-center justify-between gap-4"
+				>
+					<div className="flex items-center gap-3">
+						<div className="bg-[#252d62] p-2.5 rounded-lg">
+							<FileCheck2 className="w-5 h-5 text-white" />
 						</div>
-
-						<ProximoNumeroRecibo />
-
-						{/* Filtro */}
-						<div className="bg-white rounded-xl border border-gray-100 shadow-sm p-4 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
-							<Segmentado
-								opciones={
-									[
-										["todos", "Todos"],
-										["secretaria", "Secretarias"],
-										["profesora", "Profesoras"],
-										["otros", "Otros"],
-									] as const
-								}
-								valor={filtro}
-								onChange={setFiltro}
-							/>
+						<div>
+							<h1 className="text-2xl font-bold text-[#252d62]">Recibos</h1>
 							<p className="text-sm text-gray-500">
-								{cantidadVisibles} recibo{cantidadVisibles === 1 ? "" : "s"} ·{" "}
-								<span className="font-bold text-[#252d62]">
-									{formatPesos(totalVisibles)}
-								</span>
+								Revisá la vista previa, generá el recibo de cada persona y usá la
+								planilla para pagar
 							</p>
 						</div>
+					</div>
 
-						{/* Vista previa */}
-						{cantidadVisibles === 0 ? (
-							<div className="bg-white rounded-xl border border-gray-100 shadow-sm">
-								{filtro === "otros" ? (
-									<Vacio
-										icono={FilePlus2}
-										titulo="No hay recibos manuales este mes"
-										texto="Para alguien que no es secretaria ni profesora, usá “Nuevo recibo manual”."
-									/>
-								) : (
-									<Vacio
-										icono={Users}
-										titulo="No hay recibos para este mes"
-										texto="Aparecen las personas activas y las que tuvieron actividad en el mes."
-									/>
+					<div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+						<Button
+							onClick={() => setManualAbierto("nuevo")}
+							className="bg-[#252d62] hover:bg-[#1a2046] text-white font-bold rounded-xl"
+							title="Recibo para alguien que no es secretaria ni profesora (community manager, limpieza...)"
+						>
+							<FilePlus2 className="w-4 h-4 mr-1" /> Nuevo recibo manual
+						</Button>
+						<Button
+							asChild
+							variant="ghost"
+							className="font-bold text-gray-500 hover:bg-gray-100 rounded-xl"
+						>
+							<Link href={rutasAsistencia.calendario(periodo)}>
+								<ArrowLeft className="w-4 h-4 mr-1" /> Calendario
+							</Link>
+						</Button>
+						<Button
+							variant="outline"
+							size="icon"
+							onClick={() => cambiarPeriodo(sumarMeses(periodo, -1))}
+							disabled={periodo <= periodoMinimo}
+							title={
+								periodo <= periodoMinimo
+									? "Los recibos empiezan este mes"
+									: undefined
+							}
+							className="border-gray-200 text-gray-600 hover:bg-gray-50 rounded-xl"
+							aria-label="Mes anterior"
+						>
+							<ChevronLeft className="w-4 h-4" />
+						</Button>
+						<div className="min-w-[170px] text-center bg-white border border-gray-200 rounded-xl px-4 py-2 shadow-sm">
+							<p className="text-sm font-bold text-[#252d62]">
+								{nombrePeriodo(periodo)}
+							</p>
+						</div>
+						<Button
+							variant="outline"
+							size="icon"
+							onClick={() => cambiarPeriodo(sumarMeses(periodo, 1))}
+							className="border-gray-200 text-gray-600 hover:bg-gray-50 rounded-xl"
+							aria-label="Mes siguiente"
+						>
+							<ChevronRight className="w-4 h-4" />
+						</Button>
+					</div>
+				</motion.div>
+
+				{/* Avisos */}
+				{error && (
+					<div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2">
+						<AlertCircle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
+						<div>
+							<p className="text-sm font-bold text-red-800">
+								No se pudieron cargar los datos del mes
+							</p>
+							<p className="text-xs text-red-700">{error}</p>
+						</div>
+					</div>
+				)}
+				{revision && revision.total > 0 && (
+					<div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2">
+						<AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+						<div className="space-y-1">
+							<p className="text-sm font-bold text-amber-800">
+								Hay {revision.total} registro{revision.total === 1 ? "" : "s"} para
+								revisar en el calendario
+							</p>
+							<ul className="text-xs text-amber-700 list-disc pl-4 space-y-0.5">
+								{revision.incompletas > 0 && (
+									<li>
+										{revision.incompletas} jornada
+										{revision.incompletas === 1 ? "" : "s"} sin salida:{" "}
+										<strong>no suman horas</strong> hasta que se completen.
+									</li>
 								)}
+								{revision.sinRegistro > 0 && (
+									<li>
+										{revision.sinRegistro} clase
+										{revision.sinRegistro === 1 ? "" : "s"} sin registro: no se
+										cobran.
+									</li>
+								)}
+								{revision.pendientes > 0 && (
+									<li>
+										{revision.pendientes} fichada
+										{revision.pendientes === 1 ? "" : "s"} sin resolver.
+									</li>
+								)}
+							</ul>
+							<Link
+								href={rutasAsistencia.calendario(periodo)}
+								className="inline-block text-xs font-bold text-amber-800 underline hover:text-amber-900"
+							>
+								Revisar en el calendario
+							</Link>
+						</div>
+					</div>
+				)}
+				{errorManuales && !error && (
+					<div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2">
+						<AlertCircle className="w-4 h-4 text-red-600 mt-0.5 shrink-0" />
+						<p className="text-xs text-red-700">
+							No se pudieron cargar los recibos manuales. {errorManuales}
+						</p>
+					</div>
+				)}
+				{errorPendientes && !error && (
+					<div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2">
+						<AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+						<p className="text-xs text-amber-700">
+							No se pudieron cargar las fichadas para revisar. {errorPendientes}
+						</p>
+					</div>
+				)}
+				<AvisoPreciosFaltantes faltantes={faltantes} />
+
+				{cargando ? (
+					<div className="flex items-center justify-center h-96">
+						<Loader2 className="w-10 h-10 animate-spin text-[#252d62]" />
+					</div>
+				) : (
+					!error && (
+						<>
+							{/* KPIs */}
+							<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+								<Kpi
+									label="Total a pagar"
+									value={formatPesos(totales.aPagar)}
+									hint={`${totales.recibos} recibo${totales.recibos === 1 ? "" : "s"}`}
+									icono={DollarSign}
+									iconBox="bg-[#252d62]/10 text-[#252d62]"
+								/>
+								<Kpi
+									label="Generados"
+									value={`${totales.generados} / ${totales.recibos}`}
+									hint="Recibos al día"
+									icono={FileCheck2}
+									iconBox="bg-green-50 text-green-600"
+									valueClass="text-gray-900"
+								/>
+								<Kpi
+									label="Para regenerar"
+									value={totales.desactualizados}
+									hint="Cambió el registro después de generarlos"
+									icono={RotateCw}
+									iconBox={
+										totales.desactualizados > 0
+											? "bg-amber-50 text-amber-600"
+											: "bg-gray-100 text-gray-400"
+									}
+									valueClass={
+										totales.desactualizados > 0 ? "text-amber-700" : "text-gray-900"
+									}
+								/>
+								<Kpi
+									label="Sin generar"
+									value={totales.sinGenerar}
+									hint="Todavía no tienen recibo"
+									icono={Users}
+									iconBox="bg-blue-50 text-blue-600"
+									valueClass="text-gray-900"
+								/>
 							</div>
-						) : (
-							<div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-start">
-								{visibles.map((l, idx) => (
-									<motion.div
-										key={l.personalId}
-										initial={{ opacity: 0, y: 10 }}
-										animate={{ opacity: 1, y: 0 }}
-										transition={{ delay: Math.min(idx, 9) * 0.05 }}
+
+							<ProximoNumeroRecibo />
+
+							{/* Filtro y vista */}
+							<div className="bg-white rounded-xl border border-gray-100 shadow-sm p-4 flex flex-col lg:flex-row gap-3 lg:items-center justify-between">
+								<div className="flex flex-wrap items-center gap-2">
+									<Segmentado
+										opciones={
+											[
+												["todos", "Todos"],
+												["secretaria", "Secretarias"],
+												["profesora", "Profesoras"],
+												["otros", "Otros"],
+											] as const
+										}
+										valor={filtro}
+										onChange={setFiltro}
+									/>
+									{(enCeroDelFiltro > 0 || verEnCero) && (
+										<button
+											type="button"
+											onClick={() => setVerEnCero((v) => !v)}
+											aria-pressed={verEnCero}
+											className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm transition-colors ${
+												verEnCero
+													? "bg-[#252d62]/10 text-[#252d62] font-semibold"
+													: "text-gray-500 hover:text-[#252d62] hover:bg-gray-50"
+											}`}
+											title="Recibos de personas que no tuvieron nada que cobrar este mes"
+										>
+											{verEnCero ? (
+												<>
+													<EyeOff className="w-4 h-4" /> Ocultar recibos en $0
+												</>
+											) : (
+												<>
+													<Eye className="w-4 h-4" /> Ver recibos en $0 ({enCeroDelFiltro})
+												</>
+											)}
+										</button>
+									)}
+								</div>
+								<div className="flex flex-wrap items-center gap-3 lg:justify-end">
+									<p className="text-sm text-gray-500">
+										{cantidadVisibles} recibo{cantidadVisibles === 1 ? "" : "s"} ·{" "}
+										<span className="font-bold text-[#252d62]">
+											{formatPesos(totalVisibles)}
+										</span>
+									</p>
+									<div className="inline-flex items-center gap-1 bg-gray-50 rounded-lg p-1">
+										{(
+											[
+												["tarjetas", "Tarjetas", LayoutGrid],
+												["planilla", "Planilla de pagos", Sheet],
+											] as const
+										).map(([v, label, Icono]) => (
+											<button
+												key={v}
+												type="button"
+												onClick={() => setVista(v)}
+												aria-pressed={vista === v}
+												className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm whitespace-nowrap transition-all ${
+													vista === v
+														? "bg-white shadow-sm text-[#252d62] font-semibold"
+														: "text-gray-500 hover:text-gray-700"
+												}`}
+											>
+												<Icono className="w-4 h-4" /> {label}
+											</button>
+										))}
+									</div>
+									<button
+										type="button"
+										onClick={() => window.print()}
+										disabled={!sePuedeImprimir}
+										title="Imprimir la planilla de pagos del mes (con el filtro elegido)"
+										className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-semibold whitespace-nowrap bg-[#252d62] text-white hover:bg-[#1a2046] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
 									>
-										<TarjetaRecibo
-											periodo={periodo}
-											liquidacion={l}
-											recibo={recibos.get(l.personalId)}
-											estado={estados.get(l.personalId) ?? "sin_generar"}
-											generando={generando.has(l.personalId)}
-											error={errores[l.personalId]}
-											onGenerar={() => generar(l)}
-											onGuardarImagen={() => {
-												const r = recibos.get(l.personalId);
-												if (r) reintentarImagen(r);
-											}}
-											onVerDetalle={() => setDetalle(l)}
-											onEditar={() => setEditando(l)}
-											onCompartir={() => {
-												const r = recibos.get(l.personalId);
-												if (r) compartir(r);
-											}}
-										/>
-									</motion.div>
-								))}
-								{manualesVisibles.map((r, idx) => (
-									<motion.div
-										key={r.id}
-										initial={{ opacity: 0, y: 10 }}
-										animate={{ opacity: 1, y: 0 }}
-										transition={{ delay: Math.min(visibles.length + idx, 9) * 0.05 }}
-									>
-										<TarjetaReciboManual
-											recibo={r}
-											generando={generando.has(r.id)}
-											error={errores[r.id]}
-											onGuardarImagen={() =>
-												conEstado(r.id, () => guardarImagenManual(r))
-											}
-											onVerDetalle={() => setDetalleManual(r)}
-											onEditar={() => setManualAbierto(r)}
-											onCompartir={() => compartirManual(r)}
-										/>
-									</motion.div>
-								))}
+										<Printer className="w-4 h-4" /> Imprimir planilla
+									</button>
+								</div>
 							</div>
-						)}
-					</>
-				)
-			)}
-			{editando && (
-				<ModalEditarRecibo
-					key={editando.personalId}
-					periodo={periodo}
-					liquidacion={editando}
-					persona={personaDe(editando.personalId)}
-					recibo={recibos.get(editando.personalId)}
-					hoy={hoy}
-					onGuardar={(edicion) => guardarEdicion(editando, edicion)}
-					onCerrar={() => setEditando(null)}
-				/>
-			)}
 
-			{manualAbierto && (
-				<ModalReciboManual
-					key={manualAbierto === "nuevo" ? "nuevo" : manualAbierto.id}
-					periodo={manualAbierto === "nuevo" ? periodo : manualAbierto.periodo}
-					recibo={manualAbierto === "nuevo" ? undefined : manualAbierto}
-					categoriasUsadas={categoriasUsadas}
-					hoy={hoy}
-					onGuardar={(datos) =>
-						guardarManual(datos, manualAbierto === "nuevo" ? null : manualAbierto)
-					}
-					onCerrar={() => setManualAbierto(null)}
-				/>
-			)}
-			{compartiendo && <ModalCompartirRecibo key={compartiendo.reciboId} {...compartiendo} />}
-			{detalleManual && (
-				<ModalDetalleRecibo
-					key={`${detalleManual.id}-${detalleManual.version}`}
-					titulo={`Recibo N° ${detalleManual.numeroTexto ?? "—"}`}
-					subtitulo={`${detalleManual.nombreRecibo} · ${detalleManual.categoria} · ${nombrePeriodo(detalleManual.periodo)}`}
-					nombreArchivo={`Recibo ${detalleManual.numeroTexto?.replace("/", "-") ?? detalleManual.periodo} - ${detalleManual.nombreRecibo}.jpg`}
-					cargar={() => cargarDetalleManual(detalleManual)}
-					onCerrar={() => setDetalleManual(null)}
-				/>
-			)}
+							{/* Vista previa */}
+							{cantidadVisibles === 0 ? (
+								<div className="bg-white rounded-xl border border-gray-100 shadow-sm">
+									{enCeroDelFiltro > 0 && !verEnCero ? (
+										<Vacio
+											icono={Users}
+											titulo="No hay recibos con monto para cobrar"
+											texto={`${enCeroDelFiltro === 1 ? "Hay 1 recibo" : `Hay ${enCeroDelFiltro} recibos`} en $0: tocá “Ver recibos en $0” para verlos.`}
+										/>
+									) : filtro === "otros" ? (
+										<Vacio
+											icono={FilePlus2}
+											titulo="No hay recibos manuales este mes"
+											texto="Para alguien que no es secretaria ni profesora, usá “Nuevo recibo manual”."
+										/>
+									) : (
+										<Vacio
+											icono={Users}
+											titulo="No hay recibos para este mes"
+											texto="Aparecen las personas activas y las que tuvieron actividad en el mes."
+										/>
+									)}
+								</div>
+							) : vista === "planilla" ? (
+								<TablaPlanilla
+									planilla={planilla}
+									rutaDatosBancarios={rutasAsistencia.carga("bancarios")}
+								/>
+							) : (
+								<div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 items-start">
+									{visibles.map((l, idx) => (
+										<motion.div
+											key={l.personalId}
+											initial={{ opacity: 0, y: 10 }}
+											animate={{ opacity: 1, y: 0 }}
+											transition={{ delay: Math.min(idx, 9) * 0.05 }}
+										>
+											<TarjetaRecibo
+												periodo={periodo}
+												liquidacion={l}
+												recibo={recibos.get(l.personalId)}
+												estado={estados.get(l.personalId) ?? "sin_generar"}
+												generando={generando.has(l.personalId)}
+												error={errores[l.personalId]}
+												onGenerar={() => generar(l)}
+												onGuardarImagen={() => {
+													const r = recibos.get(l.personalId);
+													if (r) reintentarImagen(r);
+												}}
+												onVerDetalle={() => setDetalle(l)}
+												onEditar={() => setEditando(l)}
+												onCompartir={() => {
+													const r = recibos.get(l.personalId);
+													if (r) compartir(r);
+												}}
+											/>
+										</motion.div>
+									))}
+									{manualesVisibles.map((r, idx) => (
+										<motion.div
+											key={r.id}
+											initial={{ opacity: 0, y: 10 }}
+											animate={{ opacity: 1, y: 0 }}
+											transition={{ delay: Math.min(visibles.length + idx, 9) * 0.05 }}
+										>
+											<TarjetaReciboManual
+												recibo={r}
+												generando={generando.has(r.id)}
+												error={errores[r.id]}
+												onGuardarImagen={() =>
+													conEstado(r.id, () => guardarImagenManual(r))
+												}
+												onVerDetalle={() => setDetalleManual(r)}
+												onEditar={() => setManualAbierto(r)}
+												onCompartir={() => compartirManual(r)}
+											/>
+										</motion.div>
+									))}
+								</div>
+							)}
+						</>
+					)
+				)}
+				{editando && (
+					<ModalEditarRecibo
+						key={editando.personalId}
+						periodo={periodo}
+						liquidacion={editando}
+						persona={personaDe(editando.personalId)}
+						recibo={recibos.get(editando.personalId)}
+						hoy={hoy}
+						onGuardar={(edicion) => guardarEdicion(editando, edicion)}
+						onCerrar={() => setEditando(null)}
+					/>
+				)}
 
-			<ModalFormulario
-				abierto={!!confirmarRegenerar}
-				onCerrar={() => setConfirmarRegenerar(null)}
-				titulo="¿Volver a generar el recibo?"
-				subtitulo={confirmarRegenerar?.nombre}
-				icono={RotateCw}
-				variante="rojo"
-				textoGuardar="Volver a generar"
-				onGuardar={() => {
-					const l = confirmarRegenerar;
-					setConfirmarRegenerar(null);
-					if (l) generarAhora(l);
-				}}
-			>
-				<p className="text-sm text-gray-600">
-					Este recibo fue <strong>editado a mano</strong>. Si lo volvés a generar,
-					se arma de nuevo con lo calculado y <strong>se pierden los cambios</strong>.
-					El número de recibo se mantiene.
-				</p>
-				<p className="text-sm text-gray-600">
-					Si solo querés corregir algo, usá “Editar recibo”.
-				</p>
-			</ModalFormulario>
+				{manualAbierto && (
+					<ModalReciboManual
+						key={manualAbierto === "nuevo" ? "nuevo" : manualAbierto.id}
+						periodo={manualAbierto === "nuevo" ? periodo : manualAbierto.periodo}
+						recibo={manualAbierto === "nuevo" ? undefined : manualAbierto}
+						categoriasUsadas={categoriasUsadas}
+						hoy={hoy}
+						onGuardar={(datos) =>
+							guardarManual(datos, manualAbierto === "nuevo" ? null : manualAbierto)
+						}
+						onCerrar={() => setManualAbierto(null)}
+					/>
+				)}
+				{compartiendo && <ModalCompartirRecibo key={compartiendo.reciboId} {...compartiendo} />}
+				{detalleManual && (
+					<ModalDetalleRecibo
+						key={`${detalleManual.id}-${detalleManual.version}`}
+						titulo={`Recibo N° ${detalleManual.numeroTexto ?? "—"}`}
+						subtitulo={`${detalleManual.nombreRecibo} · ${detalleManual.categoria} · ${nombrePeriodo(detalleManual.periodo)}`}
+						nombreArchivo={`Recibo ${detalleManual.numeroTexto?.replace("/", "-") ?? detalleManual.periodo} - ${detalleManual.nombreRecibo}.jpg`}
+						cargar={() => cargarDetalleManual(detalleManual)}
+						onCerrar={() => setDetalleManual(null)}
+					/>
+				)}
 
-			{detalle && (
-				<ModalDetalleRecibo
-					key={`${detalle.personalId}-${recibos.get(detalle.personalId)?.version ?? 0}`}
-					titulo={
-						recibos.get(detalle.personalId)?.numeroTexto
-							? `Recibo N° ${recibos.get(detalle.personalId)?.numeroTexto}`
-							: "Vista previa del recibo"
-					}
-					subtitulo={`${detalle.nombre} · ${nombrePeriodo(periodo)}`}
-					nombreArchivo={`Recibo ${
-						recibos.get(detalle.personalId)?.numeroTexto?.replace("/", "-") ??
-						"vista previa"
-					} - ${detalle.nombre}.jpg`}
-					cargar={() => cargarDetalle(detalle)}
-					onCerrar={() => setDetalle(null)}
-				/>
+				<ModalFormulario
+					abierto={!!confirmarRegenerar}
+					onCerrar={() => setConfirmarRegenerar(null)}
+					titulo="¿Volver a generar el recibo?"
+					subtitulo={confirmarRegenerar?.nombre}
+					icono={RotateCw}
+					variante="rojo"
+					textoGuardar="Volver a generar"
+					onGuardar={() => {
+						const l = confirmarRegenerar;
+						setConfirmarRegenerar(null);
+						if (l) generarAhora(l);
+					}}
+				>
+					<p className="text-sm text-gray-600">
+						Este recibo fue <strong>editado a mano</strong>. Si lo volvés a generar,
+						se arma de nuevo con lo calculado y <strong>se pierden los cambios</strong>.
+						El número de recibo se mantiene.
+					</p>
+					<p className="text-sm text-gray-600">
+						Si solo querés corregir algo, usá “Editar recibo”.
+					</p>
+				</ModalFormulario>
+
+				{detalle && (
+					<ModalDetalleRecibo
+						key={`${detalle.personalId}-${recibos.get(detalle.personalId)?.version ?? 0}`}
+						titulo={
+							recibos.get(detalle.personalId)?.numeroTexto
+								? `Recibo N° ${recibos.get(detalle.personalId)?.numeroTexto}`
+								: "Vista previa del recibo"
+						}
+						subtitulo={`${detalle.nombre} · ${nombrePeriodo(periodo)}`}
+						nombreArchivo={`Recibo ${
+							recibos.get(detalle.personalId)?.numeroTexto?.replace("/", "-") ??
+							"vista previa"
+						} - ${detalle.nombre}.jpg`}
+						cargar={() => cargarDetalle(detalle)}
+						onCerrar={() => setDetalle(null)}
+					/>
+				)}
+			</div>
+
+			{/* Lo único que sale al imprimir */}
+			{sePuedeImprimir && (
+				<PlanillaImpresa planilla={planilla} periodo={periodo} alcance={alcancePlanilla} />
 			)}
-		</div>
+		</>
 	);
 }

@@ -6,6 +6,7 @@
  * Pantalla donde se cargan y corrigen los datos del registro de asistencia:
  *  1. Carga de personal           (secretarias en Personal, profesoras en Teachers)   · director
  *  2. Precio/hora - Secretarias   (PersonalLiquidacion)                                · director
+ *     Datos bancarios             (alias y CBU/CVU, también en PersonalLiquidacion)    · director
  *  3. Liquidación de cursos       (titulares + CursosLiquidacion)                      · director
  *  4. Carga de asistencia manual  (Jornadas y ClasesDictadas: carga manual,
  *                                  salidas olvidadas, correcciones y anulaciones)
@@ -29,6 +30,7 @@ import {
 	ClipboardList,
 	Database,
 	DollarSign,
+	Landmark,
 	Loader2,
 	Users,
 } from "lucide-react";
@@ -47,6 +49,7 @@ import TabCursos from "./TabCursos";
 import TabRegistros from "./TabRegistros";
 import TabFeriados from "./TabFeriados";
 import TabPreciosHora from "./TabPreciosHora";
+import TabDatosBancarios from "./TabDatosBancarios";
 import { mensajeDeError, type Notificar } from "./ui";
 
 type Tab = TabCarga;
@@ -58,6 +61,7 @@ const TODAS_LAS_TABS: {
 }[] = [
 	{ id: "personal", label: "Carga de personal", icono: Users },
 	{ id: "precios", label: "Precio/hora - Secretarias", icono: DollarSign },
+	{ id: "bancarios", label: "Datos bancarios", icono: Landmark },
 	{ id: "cursos", label: "Liquidación de cursos", icono: CalendarClock },
 	{ id: "registros", label: "Carga de asistencia manual", icono: ClipboardList },
 	{ id: "feriados", label: "Feriados / Fechas especiales", icono: CalendarOff },
@@ -144,7 +148,7 @@ export default function CargaDatos({
 					<h1 className="text-2xl font-bold text-[#252d62]">Carga de datos</h1>
 					<p className="text-sm text-gray-500">
 						{esDirector
-							? "Personal, precios por hora, cursos, asistencia manual y feriados"
+							? "Personal, precios por hora, datos bancarios, cursos, asistencia manual y feriados"
 							: "Asistencia manual y feriados"}
 					</p>
 				</div>
@@ -239,6 +243,13 @@ export default function CargaDatos({
 							)}
 							{tab === "precios" && (
 								<TabPreciosHora
+									personal={personal}
+									repo={repo}
+									notificar={notificar}
+								/>
+							)}
+							{tab === "bancarios" && (
+								<TabDatosBancarios
 									personal={personal}
 									repo={repo}
 									notificar={notificar}

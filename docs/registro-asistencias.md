@@ -10,8 +10,8 @@ Las reglas de negocio (cómo se cobra, reemplazos, días especiales, fichadas, k
 | Ruta | Qué es | Quién la ve |
 |---|---|---|
 | `/admin/registro-asistencias` | Calendario del mes (`?periodo=YYYY-MM`) | Todos. Las secretarias lo ven sin métricas, sin montos y sin la parte de recibos |
-| `/admin/registro-asistencias/recibos` | Vista previa y generación de recibos | Solo director |
-| `/admin/registro-asistencias/carga` | Carga de datos (`?tab=`) | Director: las 5 tabs. Secretarias: `registros` (como pedidos) y `feriados` |
+| `/admin/registro-asistencias/recibos` | Vista previa y generación de recibos, y planilla de pagos | Solo director |
+| `/admin/registro-asistencias/carga` | Carga de datos (`?tab=`) | Director: las 6 tabs. Secretarias: `registros` (como pedidos) y `feriados` |
 | `/admin/registro-asistencias/lector` | Lector y llaveros | Todos. Solo el director corrige y asigna |
 | `/admin/registro-asistencias/confirmaciones` | Pedidos de carga manual de las secretarias | Solo director (con el contador de pendientes en la pestaña) |
 
@@ -44,7 +44,9 @@ Los permisos de pantalla están en `lib/asistencia/permisos.ts`. **La protecció
   - Ficha **su turno** con un solo llavero (`fichar.ts` busca primero en `Personal`). Su clase cuenta como **dada en su turno** si tiene una jornada que se superpone con la clase (`dadaEnSuTurno` en `calendario.ts`). No se guarda: se calcula, así si se corrige la jornada se recalcula. Si no la dio, el director la asigna a otra o la anula desde el calendario (eso sí se guarda y manda).
   - Editar sus datos o desactivarla actualiza también su doc de `Teachers`.
   - La API de la app de escritorio (`/api/asistencia/escritorio/datos`) agrega esas clases a `clases` (con `enSuTurno: true` y la llegada = entrada de su turno), así el itinerario las muestra como "Presente / En clase / Dictada" y no como "Sin registro" ni "Puede fichar". La lógica está en `lib/asistencia/turnos.ts`, compartida con el calendario.
-- **`PersonalLiquidacion/{personalId}`** → `{ precioHora }`. Solo director. Va aparte porque las secretarias leen `Personal`.
+- **`PersonalLiquidacion/{personalId}`** → `{ precioHora, alias, cbu }`. Solo director. Va aparte porque las secretarias leen `Personal`.
+  - `precioHora`: solo secretarias (tab Precio/hora - Secretarias).
+  - `alias` y `cbu` (CBU o CVU, 22 dígitos): de cualquiera, también profesoras (tab Datos bancarios). Las reglas validan el formato; vacío = `null`. Salen en la planilla de pagos.
 
 ### Cursos
 - **`Cursos/{id}`** → los de Admin → Cursos. El registro solo los lee:
@@ -191,6 +193,16 @@ Un solo recibo por persona y por mes (`RecibosPersonal/{personalId}_{YYYY-MM}`),
 - **Secretarias como reemplazantes:** en "¿Quién dio la clase?" (calendario y Carga de datos → Registro) aparecen después de las profesoras. Siempre es reemplazo: se le descuenta el valor a la titular y lo cobra la secretaria.
 - El recibo guarda todas las partes (`totalMinutos`, `minutosEnClase`, `precioHora`, `clases`, `cursos`, `reemplazos`). Los generados antes solo tienen las de su rol, y siguen "al día" mientras no cambie nada.
 - Renglones impresos: "Secretaria" (horas que se pagan), un renglón por curso y los reemplazos agrupados.
+
+## Planilla de pagos y recibos en $0 (pantalla Recibos)
+
+- **Planilla de pagos:** en Recibos, el selector "Tarjetas / Planilla de pagos" muestra los mismos recibos como tabla, para que Juan vaya pagando de a uno: N° de recibo, apellido y nombre, DNI, alias / CBU (con botón para copiar) y total a cobrar. Agrupada en Secretarias, Profesoras y Otros (recibos manuales), con subtotales y total. Respeta el filtro elegido. Lógica en `lib/asistencia/planillaPagos.ts`.
+  - El total es el de "Total a pagar": si el recibo se editó a mano, lo editado; si no, lo calculado hoy. Nombre y DNI, como salen en el recibo.
+  - Los recibos sin generar o desactualizados se marcan (en pantalla con un aviso; impresos con `*`), porque el monto todavía puede cambiar.
+  - **Imprimir planilla** (botón en la barra del filtro): `window.print()`. Sale solo la planilla (A4 vertical, `PlanillaImpresa`), con la firma del director al pie. El resto de la página va con `print:hidden`.
+  - No se marca nada como pagado en el sistema: el control es la planilla en papel.
+- **Datos bancarios:** del personal, en Carga de datos → Datos bancarios. De los recibos manuales, en el mismo recibo (`RecibosManuales.datosBancarios`, opcional, no se imprime en el recibo).
+- **Recibos en $0:** se ocultan (tarjetas, planilla, KPIs e impresión) hasta que Juan toca "Ver recibos en $0". Es el caso de una secretaria que no vino en el mes. No se ocultan si el $0 es porque falta un precio, ni si ya hay un recibo generado por otro monto (el registro cambió y hay que revisarlo).
 
 ## Mis recibos (cada persona ve los suyos)
 

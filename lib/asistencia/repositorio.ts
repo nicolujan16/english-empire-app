@@ -7,6 +7,7 @@
  * - Secretarias: `Personal/{uid}`, con el mismo id que su cuenta del panel (`Admins`, rol
  *                "secretario") (+ `PersonalLiquidacion` con el precio por hora, solo director)
  * - Profesoras:  `Teachers` (las mismas cuentas del portal docente)
+ * - Datos bancarios (alias y CBU/CVU) de cualquiera: en `PersonalLiquidacion`, solo director
  * - Cursos:      `Cursos` (los de Admin → Cursos) + titulares desde `Teachers.cursosAsignados`
  *                + `CursosLiquidacion` (monto fijo y porcentajes; solo director)
  *                + alumnos del mes desde `Cuotas` (alumnosDelMes.ts; solo director)
@@ -37,6 +38,7 @@ import { cicloDelDoc } from "@/lib/ciclos";
 import { suscribirAlumnosDelMes, type AlumnosPorCurso } from "./alumnosDelMes";
 import { interpretarHorarios, vigenciaDelCurso } from "./cursosInstituto";
 import { diaSemanaDeFecha, fechaHoraAR, horaAR, minutosEntre } from "./fechas";
+import { leerDatosBancarios } from "./datosBancarios";
 import { leerDiasAsignados, titularesDelDia } from "./titulares";
 import {
 	idClaseDictada,
@@ -46,6 +48,7 @@ import {
 	type Curso,
 	type DiaEspecial,
 	type DiaSemana,
+	type DatosBancarios,
 	type DiaEspecialInput,
 	type Jornada,
 	type LiquidacionCursoInput,
@@ -158,7 +161,8 @@ export interface RegistrosDelDia {
 
 export interface OpcionesLectura {
 	/**
-	 * Solo para el director: suma precios por hora y datos de pago de los cursos.
+	 * Solo para el director: suma precios por hora, datos bancarios del personal y
+	 * datos de pago de los cursos.
 	 * Sin esto no se lee nada de dinero (las reglas se lo niegan a las secretarias).
 	 * Los alumnos de cada curso dependen del mes: ver suscribirAlumnosDelMes.
 	 */
@@ -207,6 +211,10 @@ export interface RepositorioCarga {
 	/** Precio por hora de varias secretarias de una sola vez */
 	guardarPreciosHora(
 		cambios: { personalId: string; precioHora: number | null }[],
+	): Promise<void>;
+	/** Alias y CBU/CVU de varias personas (secretarias o profesoras) de una sola vez */
+	guardarDatosBancarios(
+		cambios: { personalId: string; datos: DatosBancarios }[],
 	): Promise<void>;
 	/** Titulares (Teachers.cursosAsignados) y datos de pago (CursosLiquidacion) de un curso */
 	guardarLiquidacionCurso(curso: Curso, datos: LiquidacionCursoInput): Promise<void>;
@@ -490,14 +498,19 @@ export const repositorioFirestore: RepositorioCarga = {
 		const conLiq = opciones.conLiquidacion === true;
 		let secretarias: { id: string; d: DocumentData }[] = [];
 		let profesoras: Persona[] = [];
-		let precios = new Map<string, number | null>();
+		// PersonalLiquidacion por id (solo director): precio por hora y datos bancarios
+		let liquidacion = new Map<string, DocumentData>();
+
+		// Los datos bancarios van solo si se leyó PersonalLiquidacion
+		const conBancarios = (p: Persona): Persona =>
+			conLiq ? { ...p, datosBancarios: leerDatosBancarios(liquidacion.get(p.id)) } : p;
 
 		// Una secretaria que también es profesora (mismo id en Personal y Teachers) es UNA
 		// persona: aparece como secretaria, con tambienProfesora y sus cursos
 		const emitir = () => {
 			const docentes = new Map(profesoras.map((p) => [p.id, p]));
 			const lista = secretarias.map(({ id, d }) => {
-				const s = aSecretaria(id, d, precios.get(id) ?? null);
+				const s = aSecretaria(id, d, numeroONull(liquidacion.get(id)?.precioHora));
 				const docente = docentes.get(id);
 				if (!docente) return s;
 				docentes.delete(id);
@@ -509,7 +522,7 @@ export const repositorioFirestore: RepositorioCarga = {
 					titulo: docente.titulo,
 				};
 			});
-			cb([...lista, ...docentes.values()].sort(porNombre));
+			cb([...lista, ...docentes.values()].map(conBancarios).sort(porNombre));
 		};
 		const listo = combinar(conLiq ? 3 : 2, emitir);
 		const fallo = (e: Error) => onError?.(e);
@@ -537,9 +550,7 @@ export const repositorioFirestore: RepositorioCarga = {
 				onSnapshot(
 					collection(db, COL.personalLiquidacion),
 					(snap) => {
-						precios = new Map(
-							snap.docs.map((d) => [d.id, numeroONull(d.data().precioHora)]),
-						);
+						liquidacion = new Map(snap.docs.map((d) => [d.id, d.data()]));
 						listo("precios");
 					},
 					fallo,
@@ -815,6 +826,24 @@ export const repositorioFirestore: RepositorioCarga = {
 			batch.set(
 				doc(db, COL.personalLiquidacion, personalId),
 				{ precioHora, actualizadoEn: serverTimestamp(), actualizadoPor: uidActual() },
+				{ merge: true },
+			),
+		);
+		await batch.commit();
+	},
+
+	async guardarDatosBancarios(cambios) {
+		if (cambios.length === 0) return;
+		const batch = writeBatch(db);
+		cambios.forEach(({ personalId, datos }) =>
+			batch.set(
+				doc(db, COL.personalLiquidacion, personalId),
+				{
+					alias: datos.alias,
+					cbu: datos.cbu,
+					actualizadoEn: serverTimestamp(),
+					actualizadoPor: uidActual(),
+				},
 				{ merge: true },
 			),
 		);

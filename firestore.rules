@@ -412,10 +412,22 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Precio por hora de cada secretaria. Solo director.
+    // Alias (6 a 20 caracteres) y CBU/CVU (22 dígitos) para pagarle a una persona.
+    // Vacío = null.
+    function datosBancariosValidos(d) {
+      return (d.get('alias', null) == null
+          || (d.alias is string && d.alias.matches('^[a-z0-9.-]{6,20}$')))
+        && (d.get('cbu', null) == null
+          || (d.cbu is string && d.cbu.matches('^[0-9]{22}$')));
+    }
+
+    // Precio por hora de cada secretaria y datos bancarios de cualquier persona del
+    // personal (secretarias y profesoras). Solo director.
     match /PersonalLiquidacion/{personaId} {
       allow read: if isDirector();
-      allow write: if isDirector() && precioValido(request.resource.data, 'precioHora');
+      allow write: if isDirector()
+        && precioValido(request.resource.data, 'precioHora')
+        && datosBancariosValidos(request.resource.data);
     }
 
     // Pago de las profesoras por curso (monto fijo, porcentajes, alumnos corregidos).
